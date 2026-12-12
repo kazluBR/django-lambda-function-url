@@ -1,5 +1,13 @@
-from django.test import TestCase, Client
+import io
+import tempfile
+
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from PIL import Image
+
+from .models import Category
 
 
 class HelloTest(TestCase):
@@ -15,3 +23,45 @@ class HelloTest(TestCase):
         response = self.client.get(reverse("app:hello"), {"r": "test"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["name"], "test")
+
+
+class CategoryImageUploadTest(TestCase):
+    def test_image_upload(self):
+        buffer = io.BytesIO()
+        Image.new("RGB", (10, 10), color="red").save(buffer, format="PNG")
+        upload = SimpleUploadedFile(
+            "category.png", buffer.getvalue(), content_type="image/png"
+        )
+
+        storages = {
+            "default": {
+                "BACKEND": "django.core.files.storage.FileSystemStorage",
+            },
+            "staticfiles": {
+                "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+            },
+        }
+        with tempfile.TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root, STORAGES=storages):
+                category = Category.objects.create(name="Test", image=upload)
+
+                self.assertTrue(category.image.name.startswith("categories/"))
+                self.assertTrue(category.image.storage.exists(category.image.name))
+
+
+class AdminLoginTest(TestCase):
+    def test_admin_login(self):
+        get_user_model().objects.create_superuser(
+            username="admin",
+            email="admin@example.com",
+            password="test-password-123",
+        )
+
+        response = self.client.post(
+            reverse("admin:login"),
+            {"username": "admin", "password": "test-password-123", "next": "/admin/"},
+        )
+
+        self.assertRedirects(response, "/admin/")
+        response = self.client.get(reverse("admin:index"))
+        self.assertEqual(response.status_code, 200)

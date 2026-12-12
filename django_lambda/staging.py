@@ -20,22 +20,24 @@ MIDDLEWARE += ["whitenoise.middleware.WhiteNoiseMiddleware"]
 
 STATIC_ROOT = BASE_DIR / "staticfiles"
 WHITENOISE_STATIC_PREFIX = "/static/"
-STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+    },
+}
 
 MEDIA_URL = "/tmp/media/"  # just for don't throw an error, media will not persist
-MEDIA_ROOT = (
-    BASE_DIR / "/tmp/media"
-)  # just for don't throw an error, media will not persist
+MEDIA_ROOT = "/tmp/media"  # just for don't throw an error, media will not persist
 
-INSTALLED_APPS += ["django_s3_sqlite"]
-
+# Temporary local SQLite until the staging database moves to EFS (Phase 2).
 DATABASES = {
     "default": {
-        "ENGINE": "django_s3_sqlite",
-        "NAME": env("SQLITE_DB_NAME", default="database.db"),
-        "BUCKET": env("AWS_S3_BUCKET_DB"),
-        "AWS_S3_ACCESS_KEY": env("AWS_S3_ACCESS_KEY"),
-        "AWS_S3_ACCESS_SECRET": env("AWS_S3_ACCESS_SECRET"),
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": env("SQLITE_PATH", default=str(BASE_DIR / "db.sqlite3")),
         "TEST": {
             "NAME": BASE_DIR / "db.sqlite3",
         },
@@ -43,6 +45,7 @@ DATABASES = {
 }
 
 if "test" in sys.argv:
+    ALLOWED_HOSTS += ["testserver"]
     DATABASES["default"] = {
         "ENGINE": "django.db.backends.sqlite3",
     }
