@@ -25,9 +25,18 @@
 
 ![alt text](/images/staging-architecture.jpg)
 
-\*_Don't support upload of media files_
+Staging runs SQLite on EFS (mounted at `/mnt/db`), media uploads go to
+S3 through the Lambda role, and static files are served by WhiteNoise.
+There is no database server, NAT gateway or other fixed network cost:
+the EFS file system only charges for the data stored, so a staging
+database of a few MB costs cents per month.
 
-\*_Concurrent writes will often be lost and not show up in concurrent readers. This is because the database is transferred between S3 storage and the Lambda instance for each request_
+> **Staging limitation, read before relying on it:** SQLite over NFS
+> (EFS) has imperfect locking. Concurrent writes from simultaneous
+> Lambda invocations can fail with `database is locked`, and staging
+> is meant for one person testing, not for real traffic. Production
+> uses PostgreSQL exactly because of this. Do not point real users at
+> the staging environment.
 
 - Put AWS credentials on your PC
 - Go to infra staging resources: `cd infra/staging`
@@ -106,4 +115,4 @@ change them before the first deploy); the password comes from SSM.
 - [x] Resource's infrastructure as code
 - [x] AWS architecture diagram (staging and production)
 - [x] CI/CD pipelines
-- [ ] Sqlite Database on EFS (staging)
+- [x] Sqlite Database on EFS (staging)

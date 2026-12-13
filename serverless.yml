@@ -11,8 +11,13 @@ params:
     DOCKERFILE: Dockerfile.staging
     LAMBDA_ROLE_ARN: ${ssm:/staging/lambda/role-arn}
     VPC:
-      securityGroupIds: []
-      subnetIds: []
+      securityGroupIds:
+        - ${ssm:/staging/vpc/lambda-security-group-id}
+      subnetIds: ${ssm:/staging/vpc/private-subnets}
+    # SQLite database on EFS, mounted at /mnt/db (see infra/staging).
+    FILE_SYSTEM_CONFIG:
+      - arn: ${ssm:/staging/efs/access-point-arn}
+        localMountPath: /mnt/db
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/staging/django/secret-key}
@@ -20,6 +25,7 @@ params:
       DJANGO_SUPERUSER_EMAIL: admin@example.com
       DJANGO_SUPERUSER_PASSWORD: ${ssm:/staging/django/superuser-password}
       AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/db}
+      SQLITE_PATH: /mnt/db/db.sqlite3
   production:
     DOCKERFILE: Dockerfile.production
     LAMBDA_ROLE_ARN: ${ssm:/production/lambda/role-arn}
@@ -27,6 +33,7 @@ params:
       securityGroupIds:
         - ${ssm:/production/vpc/security-group-id, ''}
       subnetIds: ${ssm:/production/vpc/public-subnets, ''}
+    FILE_SYSTEM_CONFIG: []
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
@@ -72,6 +79,7 @@ functions:
       url:
         cors: true
       vpc: ${param:VPC}
+      fileSystemConfig: ${param:FILE_SYSTEM_CONFIG}
 
 package:
   individually: true
