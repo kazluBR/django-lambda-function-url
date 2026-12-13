@@ -11,17 +11,12 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY manage.py .
-COPY .env.staging .
 COPY django_lambda ./django_lambda
 COPY app ./app
 COPY templates ./templates
 COPY static ./static
 
-RUN python manage.py collectstatic --noinput
-RUN python manage.py makemigrations
-RUN python manage.py migrate
-RUN DJANGO_SUPERUSER_USERNAME=${DJANGO_SUPERUSER_USERNAME:-admin}
-RUN python manage.py createsuperuser --noinput || true
+RUN DJANGO_SECRET_KEY=build-only-not-a-secret python manage.py collectstatic --noinput
 RUN python manage.py test --settings=django_lambda.test
 
-CMD ["django_lambda.wsgi.handler"]
+CMD ["django_lambda.handler.handler"]

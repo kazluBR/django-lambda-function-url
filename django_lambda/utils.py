@@ -1,15 +1,12 @@
 from storages.backends.s3 import S3Storage
 
 
-class SecurityTokenWorkaroundS3Storage(S3Storage):
+class PublicMediaStorage(S3Storage):
+    """Media storage on S3, authenticated by the Lambda execution role.
+
+    No access keys are configured anywhere: boto3 picks up the temporary
+    credentials of the function's IAM role, session token included.
     """
-    To solve the error `The provided token is malformed or otherwise invalid` running on lambda
-    """
 
-    def _get_security_token(self):
-        return None
-
-
-class PublicMediaStorage(SecurityTokenWorkaroundS3Storage):
     location = "media"
     file_overwrite = False

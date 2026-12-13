@@ -1,28 +1,26 @@
-import environ
 import os
+
 from .settings import *
 
-env = environ.Env()
-env.read_env(str(BASE_DIR / ".env.production"))
-
+# Configuration arrives as environment variables injected at deploy time
+# from SSM Parameter Store (see serverless.yml). No .env file is baked into
+# the image and no secret is copied by hand. S3 access uses the Lambda
+# execution role, so there are no access keys to configure.
 REGION = os.environ.get("REGION", "us-east-1")
 
 DEBUG = os.environ.get("DEBUG", "0") == "1"
 
 LOCAL = False
 
-SECRET_KEY = env("DJANGO_SECRET_KEY")
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
 ALLOWED_HOSTS = [os.environ.get("DJANGO_ALLOWED_HOST", f".lambda-url.{REGION}.on.aws")]
 
 INSTALLED_APPS += ["storages"]
 
-AWS_ACCESS_KEY_ID = env("AWS_S3_ACCESS_KEY")
-AWS_SECRET_ACCESS_KEY = env("AWS_S3_ACCESS_SECRET")
 AWS_DEFAULT_REGION = REGION
-
-AWS_STORAGE_BUCKET_NAME = env("AWS_S3_BUCKET_NAME")
-AWS_S3_CUSTOM_DOMAIN = env("AWS_S3_CUSTOM_DOMAIN")
+AWS_STORAGE_BUCKET_NAME = os.environ["AWS_S3_BUCKET_NAME"]
+AWS_S3_CUSTOM_DOMAIN = os.environ["AWS_S3_CUSTOM_DOMAIN"]
 AWS_DEFAULT_ACL = None
 AWS_S3_OBJECT_PARAMETERS = {
     "CacheControl": "max-age=86400",
@@ -45,11 +43,11 @@ MEDIA_URL = "https://%s/media/" % AWS_S3_CUSTOM_DOMAIN
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "HOST": env("RDS_POSTGRES_DB_HOST"),
-        "NAME": env("RDS_POSTGRES_DB_NAME"),
-        "USER": env("RDS_POSTGRES_DB_USER"),
-        "PASSWORD": env("RDS_POSTGRES_DB_PASSWORD"),
-        "PORT": env("DB_PORT", default="5432"),
+        "HOST": os.environ["RDS_POSTGRES_DB_HOST"],
+        "NAME": os.environ["RDS_POSTGRES_DB_NAME"],
+        "USER": os.environ["RDS_POSTGRES_DB_USER"],
+        "PASSWORD": os.environ["RDS_POSTGRES_DB_PASSWORD"],
+        "PORT": os.environ.get("DB_PORT", "5432"),
     }
 }
 
