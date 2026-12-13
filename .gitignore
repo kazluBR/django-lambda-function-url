@@ -6,10 +6,10 @@ env
 .env.*
 !.env.example
 node_modules
-package-lock.json
 media
 .serverless
-.terraform*
+.terraform/
+*.tfplan
 terraform.tfstate*
 terraform.tfvars
 .infracost

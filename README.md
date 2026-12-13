@@ -4,10 +4,11 @@
 
 ## Requirements
 
-- Python 3.8
-- Node 20.x
+- Python 3.13
+- Node 22 LTS (see `.nvmrc`; `nvm use` picks it up)
 - Docker
-- Terraform
+- Terraform >= 1.5, < 2.0 (providers are pinned exactly in
+  `infra/<stage>/versions.tf`, with the lock file versioned)
 - AWS Account
 
 ## Running Locally
@@ -43,7 +44,8 @@ database of a few MB costs cents per month.
 - Initialize terraform: `terraform init`
 - Create all resources: `terraform apply`
 
-- Install packages: `npm install`
+- Install packages: `npm ci` (installs the exact pinned Serverless
+  Framework v3 from `package-lock.json`)
 - Deploy on AWS: `npx sls deploy -s staging`
 - Run migrations and create the superuser by invoking the function (see "Secrets and management commands" below)
 
@@ -162,6 +164,22 @@ they add cost or complexity for someone learning: a non-obvious Admin
 path (obscurity, not security), CloudFront with WAF in front of the
 Function URL, or switching the Function URL AuthType to `AWS_IAM` when
 the audience is closed and can sign requests.
+
+## Serverless Framework v3, on purpose
+
+This template pins Serverless Framework **3.40.0 exactly** in
+`package.json`, with `package-lock.json` versioned, and Node 22 LTS in
+`.nvmrc`/`engines`. Always install with `npm ci`, never `npm install`,
+so a clone gets the exact tool versions the template was tested with.
+
+v3 is a deliberate choice, not an oversight: v3 no longer receives
+official support, but it still works for this template and does not
+require the login/licence key that v4 demands from whoever clones the
+repository and from CI. The exact pin also means an install can never
+pull v4 by surprise. Migrating to v4 (or to Terraform only) is a
+documented next step for whoever wants it, not a requirement to run
+this template. Terraform providers are pinned the same way, in
+`infra/<stage>/versions.tf` with `.terraform.lock.hcl` versioned.
 
 ## CI/CD Configuration
 
