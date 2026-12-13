@@ -1,10 +1,6 @@
 import environ
 import os
-import sys
 from .settings import *
-
-import pymysql
-pymysql.install_as_MySQLdb()
 
 env = environ.Env()
 env.read_env(str(BASE_DIR / ".env.production"))
@@ -32,31 +28,29 @@ AWS_S3_OBJECT_PARAMETERS = {
     "CacheControl": "max-age=86400",
 }
 
-AWS_LOCATION = "static"
-STATICFILES_STORAGE = "storages.backends.s3boto3.S3Boto3Storage"
-STATIC_URL = "https://%s/%s/" % (AWS_S3_CUSTOM_DOMAIN, AWS_LOCATION)
-
-PUBLIC_MEDIA_LOCATION = "media"
-DEFAULT_FILE_STORAGE = "django_lambda.utils.PublicMediaStorage"
-MEDIA_URL = "https://%s/%s/" % (AWS_S3_CUSTOM_DOMAIN, PUBLIC_MEDIA_LOCATION)
+STORAGES = {
+    "default": {
+        "BACKEND": "django_lambda.utils.PublicMediaStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "location": "static",
+        },
+    },
+}
+STATIC_URL = "https://%s/static/" % AWS_S3_CUSTOM_DOMAIN
+MEDIA_URL = "https://%s/media/" % AWS_S3_CUSTOM_DOMAIN
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.mysql",
-        "HOST": env("RDS_MYSQL_DB_HOST"),
-        "NAME": env("RDS_MYSQL_DB_NAME"),
-        "USER": env("RDS_MYSQL_DB_USER"),
-        "PASSWORD": env("RDS_MYSQL_DB_PASSWORD"),
-        "PORT": env("DB_PORT", default="3306"),
-        "TEST": {
-            "NAME": BASE_DIR / "db.sqlite3",
-        },
+        "ENGINE": "django.db.backends.postgresql",
+        "HOST": env("RDS_POSTGRES_DB_HOST"),
+        "NAME": env("RDS_POSTGRES_DB_NAME"),
+        "USER": env("RDS_POSTGRES_DB_USER"),
+        "PASSWORD": env("RDS_POSTGRES_DB_PASSWORD"),
+        "PORT": env("DB_PORT", default="5432"),
     }
 }
-
-if "test" in sys.argv:
-    DATABASES["default"] = {
-        "ENGINE": "django.db.backends.sqlite3",
-    }
 
 LOGGING["root"]["level"] = "DEBUG" if DEBUG else "INFO"
