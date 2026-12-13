@@ -20,4 +20,4 @@ COPY static ./static
 # (see README), so this build needs no secrets, network or database.
 RUN python manage.py test --settings=django_lambda.test
 
-CMD ["django_lambda.handler.handler"]
+CMD ["django_lambda.entrypoint.handler"]
