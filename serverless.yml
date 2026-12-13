@@ -21,8 +21,14 @@ params:
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/staging/django/secret-key}
-      DJANGO_SUPERUSER_USERNAME: admin
-      DJANGO_SUPERUSER_EMAIL: admin@example.com
+      DJANGO_SUPERUSER_USERNAME: ${ssm:/staging/django/superuser-username}
+      DJANGO_SUPERUSER_EMAIL: ${ssm:/staging/django/superuser-email}
+      # Exact Function URL host for ALLOWED_HOSTS (never a wildcard).
+      # The host only exists after the first deploy, so deploy once,
+      # read the Function URL, then redeploy with the real host:
+      #   DJANGO_ALLOWED_HOST=<id>.lambda-url.<region>.on.aws npx sls deploy
+      # Until then the placeholder makes Django answer 400, on purpose.
+      DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, 'placeholder.invalid'}
       DJANGO_SUPERUSER_PASSWORD: ${ssm:/staging/django/superuser-password}
       AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/db}
       SQLITE_PATH: /mnt/db/db.sqlite3
@@ -37,8 +43,14 @@ params:
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
-      DJANGO_SUPERUSER_USERNAME: admin
-      DJANGO_SUPERUSER_EMAIL: admin@example.com
+      DJANGO_SUPERUSER_USERNAME: ${ssm:/staging/django/superuser-username}
+      DJANGO_SUPERUSER_EMAIL: ${ssm:/staging/django/superuser-email}
+      # Exact Function URL host for ALLOWED_HOSTS (never a wildcard).
+      # The host only exists after the first deploy, so deploy once,
+      # read the Function URL, then redeploy with the real host:
+      #   DJANGO_ALLOWED_HOST=<id>.lambda-url.<region>.on.aws npx sls deploy
+      # Until then the placeholder makes Django answer 400, on purpose.
+      DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, 'placeholder.invalid'}
       DJANGO_SUPERUSER_PASSWORD: ${ssm:/production/django/superuser-password}
       AWS_S3_BUCKET_NAME: ${ssm:/production/bucket/storage}
       AWS_S3_CUSTOM_DOMAIN: ${ssm:/production/cloudfront/url}
@@ -74,10 +86,28 @@ provider:
 functions:
   - app:
       image: django_lambda
-      memorySize: 256
-      timeout: 900
+      # 512 MB also buys proportionally more CPU, which shortens cold
+      # starts and image uploads; Lambda bills per GB-second, so raise
+      # or lower it as a measured performance/cost decision.
+      memorySize: 512
+      # 30 s is plenty for a Django page and caps the cost/abuse of a
+      # public URL. Raise it only for a known long-running view.
+      timeout: 30
       url:
-        cors: true
+        # CORS is off by default: the Admin and the example pages are
+        # same-origin. If a browser frontend on another origin must call
+        # this function, enable CORS with that explicit origin only:
+        # cors:
+        #   allowedOrigins:
+        #     - https://example.com
+        #   allowedMethods:
+        #     - GET
+        #     - POST
+        #   allowedHeaders:
+        #     - Content-Type
+        #     - X-CSRFToken
+        #   allowCredentials: true
+        cors: false
       vpc: ${param:VPC}
       fileSystemConfig: ${param:FILE_SYSTEM_CONFIG}
 

@@ -79,3 +79,15 @@ resource "aws_ssm_parameter" "lambda_role_arn" {
   type  = "String"
   value = aws_iam_role.lambda.arn
 }
+
+resource "aws_ssm_parameter" "django_superuser_username" {
+  name  = "/production/django/superuser-username"
+  type  = "String"
+  value = var.django_superuser_username
+}
+
+resource "aws_ssm_parameter" "django_superuser_email" {
+  name  = "/production/django/superuser-email"
+  type  = "String"
+  value = var.django_superuser_email
+}
