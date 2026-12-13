@@ -37,3 +37,23 @@ resource "aws_ssm_parameter" "lambda_role_arn" {
   type  = "String"
   value = aws_iam_role.lambda.arn
 }
+
+# Network and EFS values the Serverless deploy reads from SSM, the same
+# way it already reads the Lambda role ARN and the secrets.
+resource "aws_ssm_parameter" "lambda_security_group_id" {
+  name  = "/staging/vpc/lambda-security-group-id"
+  type  = "String"
+  value = aws_security_group.lambda.id
+}
+
+resource "aws_ssm_parameter" "private_subnets" {
+  name  = "/staging/vpc/private-subnets"
+  type  = "StringList"
+  value = join(",", aws_subnet.private[*].id)
+}
+
+resource "aws_ssm_parameter" "efs_access_point_arn" {
+  name  = "/staging/efs/access-point-arn"
+  type  = "String"
+  value = aws_efs_access_point.db.arn
+}

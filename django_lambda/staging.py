@@ -40,11 +40,26 @@ STORAGES = {
     },
 }
 
-# Temporary local SQLite until the staging database moves to EFS (Phase 2).
+# SQLite on EFS (mounted at /mnt/db by the Lambda fileSystemConfig):
+# persistent staging for cents a month, with no database server.
+# Rollback journal, never WAL: WAL needs shared memory between
+# processes on the same host and does not work over NFS. The generous
+# busy timeout plus IMMEDIATE transactions make concurrent writers
+# queue instead of failing instantly, but locking over NFS is still
+# imperfect: staging is for one person testing, not real traffic
+# (see the staging limitation in the README).
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.environ.get("SQLITE_PATH", str(BASE_DIR / "db.sqlite3")),
+        "NAME": os.environ.get("SQLITE_PATH", "/mnt/db/db.sqlite3"),
+        "OPTIONS": {
+            "timeout": 20,
+            "transaction_mode": "IMMEDIATE",
+            "init_command": (
+                "PRAGMA journal_mode=DELETE;"
+                "PRAGMA busy_timeout=20000;"
+            ),
+        },
     }
 }
 
