@@ -34,16 +34,16 @@ resource "aws_ssm_parameter" "db_password" {
   value = random_string.db_password.result
 }
 
-resource "aws_ssm_parameter" "subnet_id" {
-  name  = "/production/vpc/public-subnets"
+resource "aws_ssm_parameter" "private_subnets" {
+  name  = "/production/vpc/private-subnets"
   type  = "StringList"
-  value = join(",", module.vpc.public_subnets)
+  value = join(",", aws_subnet.private[*].id)
 }
 
-resource "aws_ssm_parameter" "security_group_id" {
-  name  = "/production/vpc/security-group-id"
+resource "aws_ssm_parameter" "lambda_security_group_id" {
+  name  = "/production/vpc/lambda-security-group-id"
   type  = "String"
-  value = aws_security_group.main.id
+  value = aws_security_group.lambda.id
 }
 
 resource "random_string" "django_secret_key" {

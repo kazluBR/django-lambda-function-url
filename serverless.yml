@@ -31,8 +31,8 @@ params:
     LAMBDA_ROLE_ARN: ${ssm:/production/lambda/role-arn}
     VPC:
       securityGroupIds:
-        - ${ssm:/production/vpc/security-group-id, ''}
-      subnetIds: ${ssm:/production/vpc/public-subnets, ''}
+        - ${ssm:/production/vpc/lambda-security-group-id}
+      subnetIds: ${ssm:/production/vpc/private-subnets}
     FILE_SYSTEM_CONFIG: []
     ENVIRONMENT:
       REGION: ${self:provider.region}
