@@ -21,6 +21,7 @@ COPY static ./static
 # never touches S3. Real values are injected at deploy time (see README).
 RUN DJANGO_SECRET_KEY=build-only-not-a-secret \
     AWS_S3_BUCKET_NAME=build-only-not-a-real-bucket \
+    DJANGO_ALLOWED_HOST=build-only.invalid \
     python manage.py collectstatic --noinput
 RUN python manage.py test --settings=django_lambda.test
 

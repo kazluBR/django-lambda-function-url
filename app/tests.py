@@ -110,3 +110,46 @@ class ManagementCommandHandlerTest(TestCase):
         self.assertTrue(
             get_user_model().objects.filter(username="root-admin", is_superuser=True).exists()
         )
+
+
+class DeploymentHardeningTest(TestCase):
+    """Staging/production settings must stay closed by default."""
+
+    def _load(self, module_name, env):
+        import importlib
+        import sys
+
+        sys.modules.pop(module_name, None)
+        with mock.patch.dict(os.environ, env):
+            return importlib.import_module(module_name)
+
+    def test_staging_and_production_defaults(self):
+        common = {
+            "DJANGO_SECRET_KEY": "test-secret-key",
+            "DJANGO_ALLOWED_HOST": "abc123.lambda-url.us-east-1.on.aws",
+            "AWS_S3_BUCKET_NAME": "test-bucket",
+            "DEBUG": "1",
+        }
+        staging = self._load("django_lambda.staging", common)
+        production = self._load(
+            "django_lambda.production",
+            {
+                **common,
+                "AWS_S3_CUSTOM_DOMAIN": "example.cloudfront.net",
+                "RDS_POSTGRES_DB_HOST": "db.example.invalid",
+                "RDS_POSTGRES_DB_NAME": "app",
+                "RDS_POSTGRES_DB_USER": "admin",
+                "RDS_POSTGRES_DB_PASSWORD": "test-password",
+            },
+        )
+        for settings_module in (staging, production):
+            # DEBUG cannot be turned on by environment variable.
+            self.assertFalse(settings_module.DEBUG)
+            self.assertEqual(
+                settings_module.ALLOWED_HOSTS,
+                ["abc123.lambda-url.us-east-1.on.aws"],
+            )
+            self.assertTrue(settings_module.SECURE_SSL_REDIRECT)
+            self.assertTrue(settings_module.SESSION_COOKIE_SECURE)
+            self.assertTrue(settings_module.CSRF_COOKIE_SECURE)
+            self.assertGreater(settings_module.SECURE_HSTS_SECONDS, 0)

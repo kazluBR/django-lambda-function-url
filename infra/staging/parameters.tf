@@ -57,3 +57,15 @@ resource "aws_ssm_parameter" "efs_access_point_arn" {
   type  = "String"
   value = aws_efs_access_point.db.arn
 }
+
+resource "aws_ssm_parameter" "django_superuser_username" {
+  name  = "/staging/django/superuser-username"
+  type  = "String"
+  value = var.django_superuser_username
+}
+
+resource "aws_ssm_parameter" "django_superuser_email" {
+  name  = "/staging/django/superuser-email"
+  type  = "String"
+  value = var.django_superuser_email
+}

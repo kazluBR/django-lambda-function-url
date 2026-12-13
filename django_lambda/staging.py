@@ -7,13 +7,18 @@ from .settings import *
 # the image and no secret is copied by hand.
 REGION = os.environ.get("REGION", "us-east-1")
 
-DEBUG = os.environ.get("DEBUG", "0") == "1"
+# DEBUG is forced off outside local development: no environment
+# variable can turn it on in a deployed environment.
+DEBUG = False
 
 LOCAL = False
 
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
-ALLOWED_HOSTS = [os.environ.get("DJANGO_ALLOWED_HOST", f".lambda-url.{REGION}.on.aws")]
+# Exact host only, never a wildcard: the Function URL host injected
+# at deploy time (see the two-step flow in the README). A wildcard
+# would accept any Function URL in the region as this site.
+ALLOWED_HOSTS = [os.environ["DJANGO_ALLOWED_HOST"]]
 
 INSTALLED_APPS += ["storages"]
 
@@ -63,4 +68,22 @@ DATABASES = {
     }
 }
 
-LOGGING["root"]["level"] = "DEBUG" if DEBUG else "INFO"
+# Hardening defaults for the public Function URL. The Function URL only
+# serves HTTPS, so secure cookies, HSTS and the SSL redirect are free to
+# enable. SECURE_PROXY_SSL_HEADER trusts the X-Forwarded-Proto header set
+# by the Function URL front door, which is the only way in.
+SECURE_SSL_REDIRECT = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = True
+CSRF_TRUSTED_ORIGINS = [f"https://{ALLOWED_HOSTS[0]}"]
+SECURE_HSTS_SECONDS = 31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+# HSTS preload is not applicable: it requires submitting your own domain
+# to the browser preload lists, and the default host is an AWS-owned
+# lambda-url domain. Enable SECURE_HSTS_PRELOAD only with a custom domain
+# you control, after reading the Django deployment checklist.
+SILENCED_SYSTEM_CHECKS = ["security.W021"]
+X_FRAME_OPTIONS = "DENY"
+
+LOGGING["root"]["level"] = "INFO"
