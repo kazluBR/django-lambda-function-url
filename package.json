@@ -22,8 +22,11 @@
   },
   "homepage": "https://github.com/kazluBR/django-lambda-function-url#readme",
   "devDependencies": {
-    "serverless": "^3.18.2",
-    "serverless-plugin-aws-alerts": "^1.7.5",
-    "serverless-prune-plugin": "^2.0.1"
+    "serverless": "3.40.0",
+    "serverless-plugin-aws-alerts": "1.7.5",
+    "serverless-prune-plugin": "2.1.0"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }
