@@ -28,6 +28,9 @@ resource "aws_s3_bucket" "storage_files" {
   bucket = "${local.bucket_name}-${local.stage}-${random_string.suffix.result}"
 }
 
+# Only CloudFront may read the bucket, through Origin Access Control
+# (OAC, the current replacement for the legacy Origin Access
+# Identity). The bucket itself stays private.
 resource "aws_s3_bucket_policy" "storage_files_policy" {
   bucket = aws_s3_bucket.storage_files.id
 
@@ -35,12 +38,15 @@ resource "aws_s3_bucket_policy" "storage_files_policy" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect = "Allow"
-        Principal = {
-          AWS = "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity ${aws_cloudfront_origin_access_identity.storage_files_oai.id}"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "arn:aws:s3:::${aws_s3_bucket.storage_files.id}/*"
+        Condition = {
+          StringEquals = {
+            "AWS:SourceArn" = aws_cloudfront_distribution.storage_files_distribution.arn
+          }
         }
-        Action   = "s3:GetObject"
-        Resource = "arn:aws:s3:::${aws_s3_bucket.storage_files.id}/*"
       }
     ]
   })
@@ -51,9 +57,7 @@ resource "aws_cloudfront_distribution" "storage_files_distribution" {
     domain_name = aws_s3_bucket.storage_files.bucket_regional_domain_name
     origin_id   = "S3-${aws_s3_bucket.storage_files.id}"
 
-    s3_origin_config {
-      origin_access_identity = "origin-access-identity/cloudfront/${aws_cloudfront_origin_access_identity.storage_files_oai.id}"
-    }
+    origin_access_control_id = aws_cloudfront_origin_access_control.storage_files.id
   }
 
   enabled             = true
@@ -87,8 +91,12 @@ resource "aws_cloudfront_distribution" "storage_files_distribution" {
   }
 }
 
-resource "aws_cloudfront_origin_access_identity" "storage_files_oai" {
-  comment = "OAI for accessing S3 storage files"
+resource "aws_cloudfront_origin_access_control" "storage_files" {
+  name                              = "${local.service_name}-storage-${local.stage}"
+  description                       = "OAC for accessing S3 storage files"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
 }
 
 
@@ -97,22 +105,27 @@ resource "random_string" "db_password" {
   special = false
 }
 
+# Private PostgreSQL: not publicly accessible, in private subnets,
+# reachable only from the Lambda security group (see vpc.tf). The
+# password is generated here and published to SSM (parameters.tf);
+# it is never copied by hand. No parameter_group_name is set, so RDS
+# uses the default group for the engine version.
 resource "aws_db_instance" "database" {
   identifier             = "django-lambda-database"
   allocated_storage      = 20
   storage_type           = "gp3"
-  engine                 = "mysql"
-  engine_version         = "8.0"
+  storage_encrypted      = true
+  engine                 = "postgres"
+  engine_version         = "17"
   instance_class         = "db.t4g.micro"
   db_name                = local.db_name
   username               = local.db_user
   password               = random_string.db_password.result
-  parameter_group_name   = "default.mysql8.0"
   multi_az               = false
-  publicly_accessible    = true
+  publicly_accessible    = false
   skip_final_snapshot    = true
-  db_subnet_group_name   = aws_db_subnet_group.db_subnet_group.name
-  vpc_security_group_ids = [aws_security_group.main.id]
+  db_subnet_group_name   = aws_db_subnet_group.database.name
+  vpc_security_group_ids = [aws_security_group.database.id]
 }
 
 # Lambda execution role: the function reaches S3 through this role, scoped

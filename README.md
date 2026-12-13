@@ -53,6 +53,21 @@ database of a few MB costs cents per month.
 
 ![alt text](/images/production-architecture.jpg)
 
+Production runs RDS PostgreSQL 17 in private subnets: the instance is
+not publicly accessible and its security group accepts connections only
+from the Lambda function's security group, so the database is never
+reachable from the internet. Static and media files live in S3 behind
+CloudFront (Origin Access Control, the bucket stays private), and the
+function reaches S3 through the free gateway VPC endpoint.
+
+There is no NAT gateway, on purpose: it would cost around US$ 32/month
+plus data just to exist. The consequence is that the function has no
+outbound internet access. If your application needs to call external
+APIs, adding a NAT gateway or interface endpoints is a conscious cost
+decision, not a default. The main fixed cost in production is the RDS
+instance itself (`db.t4g.micro` by default), which charges while it
+exists, even idle.
+
 - Put AWS credentials on your PC
 - Go to infra production resources: `cd infra/production`
 - Initialize terraform: `terraform init`
