@@ -1,50 +1,49 @@
 service: django-lambda
 
+# Secrets live in SSM Parameter Store (created by Terraform) and are
+# injected as environment variables at deploy time through the ${ssm:...}
+# references below. They are never baked into the container image and never
+# copied by hand. Deploy-time injection is deliberate: the function runs in
+# a VPC without NAT, so it cannot reach SSM at runtime without a paid
+# interface endpoint. Whoever deploys reads SSM from outside the VPC.
 params:
   staging:
     DOCKERFILE: Dockerfile.staging
+    LAMBDA_ROLE_ARN: ${ssm:/staging/lambda/role-arn}
     VPC:
       securityGroupIds: []
       subnetIds: []
+    ENVIRONMENT:
+      REGION: ${self:provider.region}
+      DJANGO_SECRET_KEY: ${ssm:/staging/django/secret-key}
+      DJANGO_SUPERUSER_USERNAME: admin
+      DJANGO_SUPERUSER_EMAIL: admin@example.com
+      DJANGO_SUPERUSER_PASSWORD: ${ssm:/staging/django/superuser-password}
+      AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/db}
   production:
     DOCKERFILE: Dockerfile.production
+    LAMBDA_ROLE_ARN: ${ssm:/production/lambda/role-arn}
     VPC:
       securityGroupIds:
         - ${ssm:/production/vpc/security-group-id, ''}
       subnetIds: ${ssm:/production/vpc/public-subnets, ''}
-
-useDotenv: true
+    ENVIRONMENT:
+      REGION: ${self:provider.region}
+      DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
+      DJANGO_SUPERUSER_USERNAME: admin
+      DJANGO_SUPERUSER_EMAIL: admin@example.com
+      DJANGO_SUPERUSER_PASSWORD: ${ssm:/production/django/superuser-password}
+      AWS_S3_BUCKET_NAME: ${ssm:/production/bucket/storage}
+      AWS_S3_CUSTOM_DOMAIN: ${ssm:/production/cloudfront/url}
+      RDS_POSTGRES_DB_HOST: ${ssm:/production/database/endpoint}
+      RDS_POSTGRES_DB_NAME: ${ssm:/production/database/name}
+      RDS_POSTGRES_DB_USER: ${ssm:/production/database/user}
+      RDS_POSTGRES_DB_PASSWORD: ${ssm:/production/database/password}
 
 custom:
   prune:
     automatic: true
     number: ${env:VERSION_RETENTION_NUMBER, 3}
-  required_envs:
-    staging:
-      env:
-        - DJANGO_SECRET_KEY
-        - DJANGO_SUPERUSER_PASSWORD
-        - DJANGO_SUPERUSER_EMAIL
-        - AWS_S3_BUCKET_DB
-        - AWS_S3_ACCESS_KEY
-        - AWS_S3_ACCESS_SECRET
-    production:
-      env:
-        - DJANGO_SECRET_KEY
-        - DJANGO_SUPERUSER_PASSWORD
-        - DJANGO_SUPERUSER_EMAIL
-        - AWS_S3_BUCKET_NAME
-        - AWS_S3_CUSTOM_DOMAIN
-        - AWS_S3_ACCESS_KEY
-        - AWS_S3_ACCESS_SECRET
-        - RDS_MYSQL_DB_HOST
-        - RDS_MYSQL_DB_NAME
-        - RDS_MYSQL_DB_USER
-        - RDS_MYSQL_DB_PASSWORD
-  dotenv:
-    logging: false
-    include: []
-    required: ${self:custom.required_envs.${self:provider.stage}}
   alerts: ${file(alerts.yml)}
 
 provider:
@@ -54,14 +53,16 @@ provider:
   logRetentionInDays: ${env:LOG_RETENTION_DAYS, 7}
   stackTags:
     service: ${self:service}
+  # Execution role created by Terraform: S3 access scoped to this
+  # environment's bucket, no IAM user and no long-lived access keys.
+  iam:
+    role: ${param:LAMBDA_ROLE_ARN}
   ecr:
     images:
       django_lambda:
         path: "."
         file: ${param:DOCKERFILE}
-  environment:
-    DEBUG: 0
-    DJANGO_ALLOWED_HOST: .lambda-url.${self:provider.region}.on.aws
+  environment: ${param:ENVIRONMENT}
 
 functions:
   - app:
@@ -77,5 +78,4 @@ package:
 
 plugins:
   - serverless-prune-plugin
-  - serverless-dotenv-plugin
   - serverless-plugin-aws-alerts

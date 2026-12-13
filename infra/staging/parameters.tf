@@ -4,18 +4,6 @@ resource "aws_ssm_parameter" "bucket_db_name" {
   value = aws_s3_bucket.sqlite_db.bucket
 }
 
-resource "aws_ssm_parameter" "access_key" {
-  name  = "/staging/s3-user/access-key"
-  type  = "SecureString"
-  value = aws_iam_access_key.s3_user_access_key.id
-}
-
-resource "aws_ssm_parameter" "access_secret" {
-  name  = "/staging/s3-user/access-secret"
-  type  = "SecureString"
-  value = aws_iam_access_key.s3_user_access_key.secret
-}
-
 resource "random_string" "django_secret_key" {
   length  = 50
   special = false
@@ -31,7 +19,7 @@ resource "aws_ssm_parameter" "django_secret_key" {
 }
 
 resource "random_string" "django_superuser_password" {
-  length  = 8
+  length  = 20
   special = false
   upper   = true
   lower   = true
@@ -44,3 +32,8 @@ resource "aws_ssm_parameter" "django_superuser_password" {
   value = random_string.django_superuser_password.result
 }
 
+resource "aws_ssm_parameter" "lambda_role_arn" {
+  name  = "/staging/lambda/role-arn"
+  type  = "String"
+  value = aws_iam_role.lambda.arn
+}

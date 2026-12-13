@@ -91,29 +91,9 @@ resource "aws_cloudfront_origin_access_identity" "storage_files_oai" {
   comment = "OAI for accessing S3 storage files"
 }
 
-resource "aws_iam_user" "s3_user" {
-  name = "s3-user-${local.stage}"
-}
-
-resource "aws_iam_access_key" "s3_user_access_key" {
-  user = aws_iam_user.s3_user.name
-}
-
-data "aws_iam_policy_document" "s3_policy" {
-  statement {
-    actions   = ["s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:GetObjectAcl", "s3:PutObjectAcl", "s3:DeleteObject"]
-    resources = ["arn:aws:s3:::${aws_s3_bucket.storage_files.id}", "arn:aws:s3:::${aws_s3_bucket.storage_files.id}/*"]
-  }
-}
-
-resource "aws_iam_user_policy" "s3_user_policy" {
-  name   = "storage-s3-policy"
-  user   = aws_iam_user.s3_user.name
-  policy = data.aws_iam_policy_document.s3_policy.json
-}
 
 resource "random_string" "db_password" {
-  length  = 12
+  length  = 20
   special = false
 }
 
@@ -133,4 +113,51 @@ resource "aws_db_instance" "database" {
   skip_final_snapshot    = true
   db_subnet_group_name   = aws_db_subnet_group.db_subnet_group.name
   vpc_security_group_ids = [aws_security_group.main.id]
+}
+
+# Lambda execution role: the function reaches S3 through this role, scoped
+# to this environment's bucket. There is no IAM user and no long-lived
+# access key anywhere in the template.
+resource "aws_iam_role" "lambda" {
+  name = "${local.service_name}-lambda-${local.stage}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_basic_execution" {
+  role       = aws_iam_role.lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_vpc_access" {
+  role       = aws_iam_role.lambda.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_s3" {
+  statement {
+    actions = [
+      "s3:PutObject",
+      "s3:GetObject",
+      "s3:DeleteObject",
+      "s3:ListBucket",
+    ]
+    resources = [
+      "arn:aws:s3:::${aws_s3_bucket.storage_files.id}",
+      "arn:aws:s3:::${aws_s3_bucket.storage_files.id}/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_s3" {
+  name   = "${local.service_name}-s3-${local.stage}"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.lambda_s3.json
 }
