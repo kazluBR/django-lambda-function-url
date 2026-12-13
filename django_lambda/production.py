@@ -1,6 +1,5 @@
 import environ
 import os
-import sys
 from .settings import *
 
 env = environ.Env()
@@ -51,16 +50,7 @@ DATABASES = {
         "USER": env("RDS_POSTGRES_DB_USER"),
         "PASSWORD": env("RDS_POSTGRES_DB_PASSWORD"),
         "PORT": env("DB_PORT", default="5432"),
-        "TEST": {
-            "NAME": BASE_DIR / "db.sqlite3",
-        },
     }
 }
-
-if "test" in sys.argv:
-    ALLOWED_HOSTS += ["testserver"]
-    DATABASES["default"] = {
-        "ENGINE": "django.db.backends.sqlite3",
-    }
 
 LOGGING["root"]["level"] = "DEBUG" if DEBUG else "INFO"

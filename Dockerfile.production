@@ -22,6 +22,6 @@ RUN python manage.py makemigrations
 RUN python manage.py migrate
 RUN DJANGO_SUPERUSER_USERNAME=${DJANGO_SUPERUSER_USERNAME:-admin}
 RUN python manage.py createsuperuser --noinput || true
-RUN python manage.py test
+RUN python manage.py test --settings=django_lambda.test
 
 CMD ["django_lambda.wsgi.handler"]

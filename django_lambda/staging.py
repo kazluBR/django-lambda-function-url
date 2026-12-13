@@ -1,6 +1,5 @@
 import environ
 import os
-import sys
 from .settings import *
 
 env = environ.Env()
@@ -38,16 +37,7 @@ DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": env("SQLITE_PATH", default=str(BASE_DIR / "db.sqlite3")),
-        "TEST": {
-            "NAME": BASE_DIR / "db.sqlite3",
-        },
     }
 }
-
-if "test" in sys.argv:
-    ALLOWED_HOSTS += ["testserver"]
-    DATABASES["default"] = {
-        "ENGINE": "django.db.backends.sqlite3",
-    }
 
 LOGGING["root"]["level"] = "DEBUG" if DEBUG else "INFO"
