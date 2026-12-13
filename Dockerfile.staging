@@ -16,7 +16,12 @@ COPY app ./app
 COPY templates ./templates
 COPY static ./static
 
-RUN DJANGO_SECRET_KEY=build-only-not-a-secret python manage.py collectstatic --noinput
+# Throwaway build-only values: staging settings require these variables at
+# import time, but collectstatic only writes WhiteNoise files locally and
+# never touches S3. Real values are injected at deploy time (see README).
+RUN DJANGO_SECRET_KEY=build-only-not-a-secret \
+    AWS_S3_BUCKET_NAME=build-only-not-a-real-bucket \
+    python manage.py collectstatic --noinput
 RUN python manage.py test --settings=django_lambda.test
 
 CMD ["django_lambda.entrypoint.handler"]
