@@ -1,0 +1,89 @@
+# Weekly dependency updates, proposed as reviewable pull requests against
+# staging. Patch and minor updates are grouped where the ecosystem supports
+# grouping; major updates stay separate so they get individual review.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      python-patch-and-minor:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      actions-patch-and-minor:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+
+  - package-ecosystem: terraform
+    directories:
+      - "/infra/staging"
+      - "/infra/production"
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      terraform-patch-and-minor:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+
+  # Dockerfile.staging and Dockerfile.production both live in the root.
+  - package-ecosystem: docker
+    directory: "/"
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      docker-patch-and-minor:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+
+  - package-ecosystem: npm
+    directory: "/"
+    target-branch: staging
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-patch-and-minor:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+    ignore:
+      # Serverless Framework v3 is a deliberate template decision: it still
+      # works for this use case and avoids the v4 account and licensing flow.
+      # Do not propose v4 or later; revisit this only as an explicit decision.
+      - dependency-name: serverless
+        versions:
+          - ">=4.0.0"
