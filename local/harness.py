@@ -13,9 +13,12 @@ One run starts Floci, applies both Terraform environments against the
 emulator, deploys both container functions with Serverless Framework,
 exercises the Function URLs (hello view, Admin login, image upload to
 emulated S3), and leaves everything running for manual testing by
-default. Pass --no-keep to tear everything down at the end, or
---teardown later to clean up a kept run. See local/README.md for
-what this proves and what it does not prove.
+default. A new run fast-cleans any previous disposable environment
+first (Compose down, Floci sidecars, local/.work), so re-running
+needs no manual teardown. Pass --no-keep for that same fast cleanup
+at the end, --teardown to fast-clean a kept run, or --full-teardown
+to also prove the Serverless remove and Terraform destroy path.
+See local/README.md for what this proves and what it does not prove.
 """
 
 from __future__ import annotations
@@ -43,6 +46,10 @@ FLOCI_IMAGE = "floci/floci:2.6.0"
 SERVERLESS_LOCALSTACK_VERSION = "1.4.0"
 BROWSER_PORTS = {"staging": 8000, "production": 8001}
 BROWSER_PROXIES: dict[str, str] = {}
+HARNESS_NETWORK = "django-lambda-floci_default"
+# Same pinned image as the browser proxies; reused for one-shot
+# network probes from inside the Compose network.
+PROBE_IMAGE = "python:3.13.7-alpine3.22"
 
 LOCAL_DIR = Path(__file__).resolve().parent
 ROOT = LOCAL_DIR.parent
@@ -261,8 +268,7 @@ def tool_version(command: list[str]) -> str:
     return (result.stdout or "").strip().splitlines()[0]
 
 
-def check_prerequisites() -> None:
-    log("Checking prerequisites")
+def check_docker() -> None:
     log("  " + tool_version(["docker", "--version"]))
     log("  " + tool_version(["docker", "compose", "version"]))
     info = run(["docker", "info"], capture=True, check=False)
@@ -271,6 +277,11 @@ def check_prerequisites() -> None:
             "Docker daemon is not reachable. Start Docker Desktop (or "
             "the Docker service) and re-run."
         )
+
+
+def check_prerequisites() -> None:
+    log("Checking prerequisites")
+    check_docker()
     terraform = tool_version(["terraform", "version"])
     log("  " + terraform)
     match = re.search(r"Terraform v(\d+)\.(\d+)\.(\d+)", terraform)
@@ -630,6 +641,41 @@ def fetch_ssm_env(
     return env, metadata
 
 
+def wait_for_rds_proxy(address: str, port: int) -> None:
+    """Wait until the RDS proxy accepts TCP inside the Compose network.
+
+    The proxy range is not published on the host, so probe from a
+    one-shot container attached to the harness network, the same
+    vantage point the Lambda container will use.
+    """
+    probe = (
+        "import socket, sys; "
+        "sock = socket.socket(); sock.settimeout(2); "
+        "sys.exit(sock.connect_ex((sys.argv[1], int(sys.argv[2]))))"
+    )
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        result = run(
+            [
+                "docker", "run", "--rm",
+                "--network", HARNESS_NETWORK,
+                PROBE_IMAGE, "python", "-c", probe,
+                address, str(port),
+            ],
+            capture=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            log(f"  RDS proxy {address}:{port} accepts TCP in the "
+                "Compose network")
+            return
+        time.sleep(3)
+    raise HarnessError(
+        f"Emulated RDS proxy {address}:{port} did not accept TCP "
+        "connections inside the Compose network in time."
+    )
+
+
 def configure_rds_proxy_copy() -> None:
     """Point production Django at Floci's RDS proxy port, copy only.
 
@@ -637,11 +683,14 @@ def configure_rds_proxy_copy() -> None:
     (/production/database/endpoint); Django reads the port from
     DB_PORT, defaulting to 5432. Floci does not serve PostgreSQL on
     5432: each DB instance is proxied on a port in the 7001-7099
-    range (published on loopback in compose.yaml, advertised host
-    "floci" via FLOCI_SERVICES_RDS_ENDPOINT_HOST so the address
-    resolves inside the Lambda container). Discover the real proxy
-    port from DescribeDBInstances, wait until it accepts TCP from
-    the host, and inject DB_PORT into the disposable serverless.yml
+    range, advertised host "floci" via
+    FLOCI_SERVICES_RDS_ENDPOINT_HOST so the address resolves inside
+    the Lambda container. The range is not published on the host
+    (Windows reserves parts of it in Hyper-V excluded port ranges,
+    so binding it fails); only the Lambda container needs it, over
+    the Compose network. Discover the real proxy port from
+    DescribeDBInstances, wait until it accepts TCP from inside that
+    network, and inject DB_PORT into the disposable serverless.yml
     production environment. The real template keeps the 5432
     default a real RDS endpoint needs.
     """
@@ -674,18 +723,7 @@ def configure_rds_proxy_copy() -> None:
         f"Emulated production RDS endpoint: {address}:{port} "
         "(Floci proxy port, not 5432)"
     )
-    deadline = time.time() + 180
-    while time.time() < deadline:
-        with socket.socket() as sock:
-            sock.settimeout(2)
-            if sock.connect_ex(("127.0.0.1", port)) == 0:
-                break
-        time.sleep(3)
-    else:
-        raise HarnessError(
-            f"Emulated RDS proxy port {port} did not accept TCP "
-            "connections on 127.0.0.1 in time."
-        )
+    wait_for_rds_proxy(address, port)
     path = APP_COPY / "serverless.yml"
     text = path.read_text(encoding="utf-8")
     if "DB_PORT:" in text:
@@ -718,7 +756,7 @@ def start_browser_proxy(stage: str, host: str) -> None:
     port 8000 already in use) warns and leaves the harness checks
     unaffected. The proxy is a Compose profile service, so it
     persists after the harness exits with keep and is removed by
-    teardown's compose down.
+    cleanup's compose down.
     """
     port = BROWSER_PORTS[stage]
     if port_in_use(port):
@@ -1595,77 +1633,156 @@ def print_access_summary(urls: dict[str, str]) -> None:
     log("  emulated Function URL hostname itself may not resolve or")
     log("  terminate TLS locally. curl/PowerShell examples are in")
     log("  local/README.md.")
-    log("  Tear down when done: .\\local\\run.ps1 -Teardown")
-    log("  (macOS/Linux: ./local/run.sh --teardown)")
+    log("  Clean up when done: .\\local\\run.ps1 -Teardown (fast)")
+    log("  (macOS/Linux: ./local/run.sh --teardown; a plain re-run")
+    log("  also fast-cleans the previous environment first)")
+
+
+def _floci_sidecar_names() -> list[str]:
+    """Names of Floci-managed sidecar containers, wherever attached.
+
+    Floci starts Lambda/RDS/ECR containers through the Docker socket;
+    an interrupted teardown can leave them behind (the ECR registry
+    sidecar survived one), attached to the harness network or not.
+    Only names identifying them as Floci-managed are returned.
+    """
+    result = run(
+        ["docker", "ps", "-a", "--format", "{{.Names}}"],
+        capture=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    return [
+        name for name in (result.stdout or "").split()
+        if name.startswith(("floci-", "floci_"))
+        or name.startswith("django-lambda-floci-")
+    ]
+
+
+def _network_attached_names() -> list[str] | None:
+    """Containers attached to the harness network, None if absent."""
+    inspect = run(
+        [
+            "docker", "network", "inspect", HARNESS_NETWORK,
+            "--format", "{{range .Containers}}{{.Name}} {{end}}",
+        ],
+        capture=True,
+        check=False,
+    )
+    if inspect.returncode != 0:
+        return None
+    return (inspect.stdout or "").split()
 
 
 def cleanup_compose_network() -> list[str]:
-    """Remove the harness Compose network, including Floci sidecars.
+    """Remove the harness Compose project, network, and sidecars.
 
-    Floci starts Lambda/RDS/ECR sidecar containers through the Docker
-    socket. They can stay attached to the Compose network after the
-    Floci container itself is removed, which makes Compose report
-    "Resource is still in use" while still exiting successfully.
-    Only containers whose names identify them as Floci-managed are
-    removed automatically; anything else is reported, never deleted.
+    Compose down can report "Resource is still in use" while still
+    exiting successfully when Floci sidecars stay attached to the
+    network. Only containers whose names identify them as
+    Floci-managed are removed automatically; anything else attached
+    to the harness network is reported, never deleted.
     """
     failures: list[str] = []
-    network = "django-lambda-floci_default"
     for attempt in range(3):
-        result = compose(
+        compose(
             "--profile", "browser", "down", "-v", "--remove-orphans",
             check=False,
         )
-        inspect = run(
-            [
-                "docker", "network", "inspect", network,
-                "--format",
-                "{{range .Containers}}{{.Name}} {{end}}",
-            ],
-            capture=True,
-            check=False,
-        )
-        if inspect.returncode != 0:
+        attached = _network_attached_names()
+        sidecars = _floci_sidecar_names()
+        if attached is None and not sidecars:
             return failures
-        attached = (inspect.stdout or "").split()
-        if not attached:
-            remove = run(
-                ["docker", "network", "rm", network],
-                capture=True,
-                check=False,
-            )
-            if remove.returncode == 0:
-                return failures
-        removable = [
-            name for name in attached
-            if name.startswith(("floci-", "floci_"))
-            or name.startswith("django-lambda-floci-")
+        unknown = [
+            name for name in (attached or [])
+            if name not in sidecars
         ]
-        unknown = [name for name in attached if name not in removable]
         if unknown:
             failures.append(
                 "Compose network still has non-Floci containers "
                 f"attached ({', '.join(unknown)}); remove them "
-                f"manually, then run: docker network rm {network}"
+                f"manually, then run: docker network rm {HARNESS_NETWORK}"
             )
             return failures
-        if removable:
+        if sidecars:
             log(
-                "Removing Floci sidecar containers still attached to "
-                f"the harness network: {', '.join(removable)}"
+                "Removing Floci sidecar containers: "
+                + ", ".join(sidecars)
             )
-            run(["docker", "rm", "-f", *removable], check=False)
+            run(["docker", "rm", "-f", *sidecars], check=False)
+        if attached is not None:
+            run(
+                ["docker", "network", "rm", HARNESS_NETWORK],
+                capture=True,
+                check=False,
+            )
         if attempt < 2:
             time.sleep(2)
-    failures.append(
-        f"docker compose down left network {network} behind; "
-        f"inspect it with: docker network inspect {network}"
-    )
+    if _network_attached_names() is not None or _floci_sidecar_names():
+        failures.append(
+            f"docker compose down left network {HARNESS_NETWORK} or "
+            "Floci sidecars behind; inspect with: "
+            f"docker network inspect {HARNESS_NETWORK}"
+        )
     return failures
 
 
-def teardown(state: dict) -> None:
-    log("Tearing down (Serverless remove, Terraform destroy, Floci down)")
+def wipe_work_dir() -> None:
+    """Delete local/.work (state, copies, emulator secrets), keep log.
+
+    The log is the artifact users send when reporting a run, so it
+    survives; everything else under .work can contain emulator
+    secrets and is only needed while an environment is up.
+    """
+    resolved = WORK.resolve()
+    if resolved.parent != LOCAL_DIR.resolve() or resolved.name != ".work":
+        raise HarnessError(
+            f"Refusing to wipe unexpected work directory: {resolved}"
+        )
+    log_bytes = LOG_FILE.read_bytes() if LOG_FILE.exists() else b""
+    shutil.rmtree(resolved, ignore_errors=True)
+    WORK.mkdir(parents=True, exist_ok=True)
+    if log_bytes:
+        LOG_FILE.write_bytes(log_bytes)
+    RESOLVED_SSM_ENV.clear()
+    BROWSER_PROXIES.clear()
+
+
+def fast_cleanup() -> None:
+    """Fast cleanup of a previous disposable environment.
+
+    Compose down with volumes, Floci sidecars, harness network, and
+    local/.work. No Serverless remove and no Terraform destroy: the
+    emulator state is disposable, and the full destroy path hung
+    twice inside Floci (a data-source read and a subnet destroy,
+    each around ten minutes). Use --full-teardown to prove that
+    path deliberately.
+    """
+    log("Fast cleanup (Compose down, Floci sidecars, local/.work; "
+        "no Serverless remove, no Terraform destroy)")
+    failures = cleanup_compose_network()
+    wipe_work_dir()
+    if failures:
+        raise HarnessError("Fast cleanup incomplete: " + "; ".join(failures))
+    log("Fast cleanup complete. Log kept at local/.work/harness.log")
+
+
+def previous_environment_present() -> bool:
+    state = load_state()
+    if state.get("applied") or state.get("deployed"):
+        return True
+    if _network_attached_names() is not None:
+        return True
+    return bool(_floci_sidecar_names())
+
+
+def teardown(state: dict, full: bool = False) -> None:
+    if not full:
+        fast_cleanup()
+        return
+    log("Full teardown (Serverless remove, Terraform destroy, "
+        "then fast cleanup)")
     failures: list[str] = []
     deployed = list(state.get("deployed", []))
     if deployed:
@@ -1701,37 +1818,29 @@ def teardown(state: dict) -> None:
             terraform(stage, "destroy", "-auto-approve")
         except HarnessError as error:
             failures.append(f"{type(error).__name__}: {safe_text(error)}")
-    failures.extend(cleanup_compose_network())
-    save_state({"applied": [], "deployed": []})
     if failures:
-        raise HarnessError("Teardown incomplete: " + "; ".join(failures))
-    # Generated Serverless artifacts and Terraform state can contain
-    # the emulator secrets. They are only needed to retry a failed
-    # teardown, so remove them once teardown has succeeded. The log
-    # stays clean: captured SSM output is never written to it.
-    shutil.rmtree(APP_COPY / ".serverless", ignore_errors=True)
-    if SSM_METADATA_FILE.exists():
-        SSM_METADATA_FILE.unlink()
-    for stage in STAGES:
-        for state_path in (WORK / "terraform" / stage).glob("terraform.tfstate*"):
-            state_path.unlink()
-    RESOLVED_SSM_ENV.clear()
-    log("Teardown complete. Log kept at local/.work/harness.log")
+        # Keep local/.work so the full teardown can be retried; the
+        # fast cleanup below would delete the state it needs.
+        raise HarnessError(
+            "Full teardown incomplete: " + "; ".join(failures)
+            + ". Retry --full-teardown, or use --teardown for fast "
+            "cleanup of the disposable emulator state."
+        )
+    fast_cleanup()
+    log("Full teardown complete. Log kept at local/.work/harness.log")
 
 
 def run_harness(keep: bool = True) -> None:
     guard_environment()
     check_prerequisites()
-    state = load_state()
-    if state.get("applied") or state.get("deployed"):
-        raise HarnessError(
-            "A previous harness run is still up. Tear it down first "
-            "with the --teardown option, then re-run."
-        )
+    if previous_environment_present():
+        log("Previous disposable harness environment found; "
+            "fast-cleaning it before this run")
+        fast_cleanup()
     if port_in_use():
         raise HarnessError(
-            "127.0.0.1:4566 is already in use. Stop the other process "
-            "(or run --teardown if it is a previous harness) and re-run."
+            "127.0.0.1:4566 is already in use by a non-harness "
+            "process. Stop it and re-run."
         )
     WORK.mkdir(parents=True, exist_ok=True)
     if LOG_FILE.exists():
@@ -1792,13 +1901,14 @@ def run_harness(keep: bool = True) -> None:
                     f"{type(summary_error).__name__}: "
                     f"{safe_text(summary_error)}"
                 )
-            log("Tear down later with the --teardown option.")
+            log("Clean up later with --teardown (fast), or just "
+                "re-run: a new run fast-cleans first.")
         else:
             try:
                 teardown(state)
             except Exception as teardown_error:
                 log(
-                    "WARNING: teardown after failure also failed: "
+                    "WARNING: fast cleanup after failure also failed: "
                     f"{type(teardown_error).__name__}: "
                     f"{safe_text(teardown_error)}"
                 )
@@ -1825,28 +1935,43 @@ def main() -> int:
         "--keep",
         dest="keep",
         action="store_true",
-        default=True,
+        default=None,
         help="leave Floci running after the run (default)",
     )
     parser.add_argument(
         "--no-keep",
         dest="keep",
         action="store_false",
-        help="tear everything down at the end, including on failure",
+        help="fast-clean everything at the end, including on failure",
     )
     parser.add_argument(
         "--teardown",
         action="store_true",
-        help="tear down a previous kept run and exit",
+        help="fast-clean a previous kept run and exit (Compose down, "
+        "Floci sidecars, local/.work; no destroy)",
     )
+    parser.add_argument(
+        "--full-teardown",
+        action="store_true",
+        help="Serverless remove and Terraform destroy, then fast "
+        "cleanup; proves the destroy path",
+    )
+    args = parser.parse_args()
+    if args.teardown and args.full_teardown:
+        parser.error("use either --teardown or --full-teardown, not both")
+    if (args.teardown or args.full_teardown) and args.keep is not None:
+        parser.error("--keep/--no-keep do not combine with teardown")
     try:
-        args = parser.parse_args()
         guard_environment()
-        if args.teardown:
+        if args.full_teardown:
             check_prerequisites()
+            teardown(load_state(), full=True)
+        elif args.teardown:
+            log("Checking Docker")
+            check_docker()
             teardown(load_state())
         else:
-            run_harness(keep=args.keep)
+            run_harness(keep=args.keep is not False)
     except SystemExit as error:
         # --help exits 0; invalid arguments were already recorded by
         # HarnessArgumentParser.error before argparse printed usage.

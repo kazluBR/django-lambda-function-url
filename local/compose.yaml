@@ -37,10 +37,12 @@ services:
       FLOCI_SERVICES_RDS_ENDPOINT_HOST: floci
     ports:
       # Loopback only: the emulator is never exposed to the network.
+      # The RDS proxy range (7001-7099) is deliberately NOT published
+      # on the host: only the Lambda container needs it, over this
+      # Compose network as floci:<proxy-port>, and publishing the
+      # whole range fails on Windows, where parts of it fall in
+      # Hyper-V excluded port ranges and cannot be bound at all.
       - "127.0.0.1:4566:4566"
-      # RDS proxy range, loopback only, so the harness can also
-      # probe the production database port from the host.
-      - "127.0.0.1:7001-7099:7001-7099"
     volumes:
       # Floci runs Lambda and RDS as real Docker containers, so it
       # needs access to the host Docker daemon. Only run this harness

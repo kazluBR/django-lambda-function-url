@@ -2,9 +2,11 @@
 # Runs the optional Floci local integration harness (one command).
 #   ./local/run.sh             full run; both environments stay up
 #                              for manual testing (keep is default)
-#   ./local/run.sh --no-keep   full run with teardown at the end
-#   ./local/run.sh --teardown  tear down a previous kept run
-#                              (required before re-running)
+#   ./local/run.sh --no-keep        full run, fast cleanup at end
+#   ./local/run.sh --teardown       fast-clean a previous kept run
+#   ./local/run.sh --full-teardown  sls remove + terraform destroy,
+#                                   then fast cleanup (opt-in)
+# A plain re-run fast-cleans the previous environment first.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if ! command -v python3 >/dev/null 2>&1; then

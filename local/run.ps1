@@ -12,16 +12,25 @@
 
 .EXAMPLE
   .\local\run.ps1 -NoKeep
-  Same run, but tears everything down at the end.
+  Same run, but fast-cleans everything at the end.
 
 .EXAMPLE
   .\local\run.ps1 -Teardown
-  Tears down a previous kept run. Required before re-running.
+  Fast-cleans a previous kept run (Compose down, Floci sidecars,
+  local/.work). Not required before re-running: a plain run
+  fast-cleans the previous environment first.
+
+.EXAMPLE
+  .\local\run.ps1 -FullTeardown
+  Serverless remove and Terraform destroy, then fast cleanup.
+  Proves the destroy path; slower, and the emulator destroy has
+  hung before, so it is opt-in.
 #>
 param(
     [switch]$Keep,
     [switch]$NoKeep,
-    [switch]$Teardown
+    [switch]$Teardown,
+    [switch]$FullTeardown
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,11 +56,20 @@ if ($Keep -and $NoKeep) {
     Write-HarnessFailure "Use either -Keep (the default) or -NoKeep, not both."
     exit 1
 }
+if ($Teardown -and $FullTeardown) {
+    Write-HarnessFailure "Use either -Teardown or -FullTeardown, not both."
+    exit 1
+}
+if (($Teardown -or $FullTeardown) -and ($Keep -or $NoKeep)) {
+    Write-HarnessFailure "-Keep/-NoKeep do not combine with teardown."
+    exit 1
+}
 
 $arguments = @($harness)
 if ($Keep) { $arguments += "--keep" }
 if ($NoKeep) { $arguments += "--no-keep" }
 if ($Teardown) { $arguments += "--teardown" }
+if ($FullTeardown) { $arguments += "--full-teardown" }
 
 & $python.Source @arguments
 exit $LASTEXITCODE

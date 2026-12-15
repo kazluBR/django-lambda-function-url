@@ -720,9 +720,11 @@ machine: it applies both Terraform environments, deploys both
 container functions with Serverless Framework, exercises the Function
 URLs (hello view, Admin login, image upload verified in emulated
 S3), and leaves both environments running for manual testing by
-default (pass `-NoKeep` / `--no-keep` for teardown at the end, and
-`-Teardown` / `--teardown` to clean up a kept run before
-re-running). It is not part of the deploy path,
+default (pass `-NoKeep` / `--no-keep` for fast cleanup at the end;
+a plain re-run fast-cleans the previous environment first, and
+`-FullTeardown` / `--full-teardown` additionally proves the
+Serverless remove and Terraform destroy path). It is not part of
+the deploy path,
 not a required CI job, and deleting `local/` removes it completely.
 It needs a working Docker daemon (Lambda and RDS run as real
 containers), Terraform `>= 1.11.0, < 2.0.0`, Node 22 LTS, Python

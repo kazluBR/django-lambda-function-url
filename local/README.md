@@ -9,9 +9,10 @@ directory removes it completely.
 
 One run:
 
-1. starts Floci (`floci/floci:2.6.0`, exact version pinned in
-   `compose.yaml`) published only on loopback (`127.0.0.1:4566`,
-   plus the RDS proxy range `127.0.0.1:7001-7099`);
+1. fast-cleans any previous disposable harness environment (see
+   below), then starts Floci (`floci/floci:2.6.0`, exact version
+   pinned in `compose.yaml`) published only on loopback
+   (`127.0.0.1:4566`);
 2. applies the staging and production Terraform environments against
    the emulator, from disposable copies under `local/.work` with
    local state and endpoint overrides;
@@ -37,10 +38,19 @@ One run:
    (keep is the default, including after a failure), starts loopback
    browser proxies (staging `http://127.0.0.1:8000/admin/`,
    production `http://127.0.0.1:8001/admin/`), prints an access
-   summary for both environments, and waits for an explicit
-   teardown. Pass `-NoKeep` / `--no-keep` to tear everything down
-   (`sls remove`, `terraform destroy`, `docker compose down -v`) at
-   the end instead. The run log stays at `local/.work/harness.log`.
+   summary for both environments, and stays up until you clean it
+   up or re-run. Cleanup is fast by default: `docker compose down
+   -v`, Floci sidecar containers, the harness network, and
+   `local/.work` (the log stays). A plain re-run fast-cleans the
+   previous environment first, `-Teardown` / `--teardown`
+   fast-cleans without running, and `-NoKeep` / `--no-keep`
+   fast-cleans at the end of the run. `-FullTeardown` /
+   `--full-teardown` additionally runs `sls remove` and
+   `terraform destroy` before the fast cleanup; that destroy path
+   is opt-in because it is slow and has hung inside the emulator
+   (a data-source read and a subnet destroy, each around ten
+   minutes), while the emulator state it destroys is disposable
+   anyway. The run log stays at `local/.work/harness.log`.
 
 Floci is configured with path-style ECR URIs
 (`FLOCI_SERVICES_ECR_URI_STYLE=path`, so image references look like
@@ -85,23 +95,26 @@ manual testing, and a failed run also stays up for inspection.
 Useful variants:
 
 ```powershell
-.\local\run.ps1            # run and keep both environments up
-.\local\run.ps1 -NoKeep    # run, then tear everything down
-.\local\run.ps1 -Teardown  # tear down a previous kept run
+.\local\run.ps1               # run and keep both environments up
+.\local\run.ps1 -NoKeep       # run, then fast-clean everything
+.\local\run.ps1 -Teardown     # fast-clean a previous kept run
+.\local\run.ps1 -FullTeardown # sls remove + terraform destroy,
+                               # then fast cleanup (opt-in)
 ```
 
 ```bash
-./local/run.sh              # run and keep both environments up
-./local/run.sh --no-keep    # run, then tear everything down
-./local/run.sh --teardown   # tear down a previous kept run
+./local/run.sh                 # run and keep both environments up
+./local/run.sh --no-keep       # run, then fast-clean everything
+./local/run.sh --teardown      # fast-clean a previous kept run
+./local/run.sh --full-teardown # destroy path, then fast cleanup
 ```
 
 A successful run ends with `All harness checks passed for staging
 and production.` followed by a manual-access summary (hello and
 Admin URLs, Admin username, and where the password lives; the
-password itself is never printed). Before re-running, tear the kept
-run down first with `-Teardown` / `--teardown`; the harness refuses
-to start over a previous run. If a stage fails, the failing command
+password itself is never printed). Re-running needs no manual
+teardown: a plain run fast-cleans the previous disposable
+environment first. If a stage fails, the failing command
 is printed and the full log is in `local/.work/harness.log`. The
 final `[floci-harness] FAILED: ...` reason is written into that log
 as well as to stderr, including unexpected exceptions, so sending
@@ -133,7 +146,7 @@ per stage once its Function URL host is known: staging at
 `X-Forwarded-Proto: https`, rewrites `Origin`/`Referer` to the
 emulated HTTPS origin for Django's CSRF checks, and forwards
 method, body, cookies, and redirects to Floci. The proxies persist
-while the run is kept and are removed by teardown. If a proxy port
+while the run is kept and are removed by cleanup. If a proxy port
 is already in use the harness warns and continues; manual access
 then stays curl-only. The emulated Function URL hostname itself
 may not resolve in a browser and has no local TLS termination, so
@@ -218,7 +231,8 @@ docker compose -f local/compose.yaml logs -f
 docker ps --filter network=django-lambda-floci_default
 ```
 
-When you are done, tear everything down, then re-run if needed:
+When you are done, fast-clean everything, or just re-run (a plain
+run fast-cleans the previous environment first):
 
 ```powershell
 .\local\run.ps1 -Teardown
@@ -228,8 +242,12 @@ When you are done, tear everything down, then re-run if needed:
 ## Safety: it cannot talk to real AWS
 
 - The endpoint is hard-coded to `http://127.0.0.1:4566` and Floci
-  (plus the RDS proxy range and the browser proxies on 8000/8001)
-  is published on loopback only.
+  (plus the browser proxies on 8000/8001) is published on loopback
+  only. The RDS proxy range (7001-7099) is deliberately not
+  published on the host: only the Lambda container needs it, over
+  the Compose network, and publishing the whole range fails on
+  Windows, where parts of it fall in Hyper-V excluded port ranges
+  and cannot be bound at all.
 - Credentials are the fake pair `test`/`test` everywhere: Compose,
   Terraform provider override, Serverless, and the AWS CLI calls.
 - Before any call, the harness aborts if an inherited
@@ -266,8 +284,8 @@ When you are done, tear everything down, then re-run if needed:
   `harness.log`.
 - While a run is up (including a kept run), treat `local/.work` as
   sensitive: generated Serverless artifacts and Terraform state there
-  can contain the emulator secrets. A successful teardown removes
-  those artifacts and state files; the log stays.
+  can contain the emulator secrets. Fast cleanup (and therefore
+  every re-run) wipes `local/.work` except the log.
 
 Two deliberate emulator workarounds live in the disposable copy.
 If a `parameter_group_name` ever appears in the production
@@ -305,6 +323,7 @@ emulator setup.
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container (Floci proxies RDS on a 7001-7099 port, not 5432, so the harness advertises the Compose hostname `floci` as the RDS endpoint host, discovers the proxy port from `DescribeDBInstances`, and injects it as `DB_PORT` into the disposable copy only) | SQLite-on-EFS locking under real parallel traffic, production database performance, or real RDS endpoint/port behavior (a real RDS endpoint serves 5432; the proxy port is emulator-only) |
 | Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends an ASCII PPM image because Floci's Function URL event handling corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so the upload check deliberately uses an ASCII image; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
+| Fast cleanup removes the disposable emulator environment (Compose project and volumes, Floci sidecars, harness network, `local/.work` except the log), so re-runs start clean without manual teardown | The Serverless remove / Terraform destroy path, unless you run `-FullTeardown` / `--full-teardown`: default cleanup deliberately skips destroy because the emulator state is disposable and destroy has hung inside Floci |
 
 Treat a green harness run as strong local evidence that the template
 wiring is coherent, not as a substitute for one real deploy in a
@@ -312,17 +331,16 @@ sandbox account before relying on it.
 
 ## Troubleshooting
 
-- **`127.0.0.1:4566 is already in use`** — another emulator or a
-  previous kept run is up (keep is the default). Run
-  `.\local\run.ps1 -Teardown` (or `./local/run.sh --teardown`)
-  before re-running, or stop the other process.
+- **`127.0.0.1:4566 is already in use`** — a non-harness process
+  holds the port (a previous harness run is fast-cleaned
+  automatically on re-run). Stop the other process and re-run.
 - **`docker push ... lookup ...dkr.ecr...localhost: no such host`**
   — an old harness version used Floci's default hostname-style ECR
   URIs, which Windows Docker Desktop cannot resolve. The harness
   now sets `FLOCI_SERVICES_ECR_URI_STYLE=path` in
   `local/compose.yaml`, so image references use
-  `localhost:4566/<account>/<region>/<repo>`. Update, tear down any
-  previous run, and re-run; no insecure-registry or hosts-file
+  `localhost:4566/<account>/<region>/<repo>`. Update and re-run (the previous
+  environment is fast-cleaned first); no insecure-registry or hosts-file
   change is needed.
 - **`File system Arn must be 1 to 256 characters`, or a
   `functions.app.fileSystemConfig: must be object` warning** — an
@@ -331,16 +349,14 @@ sandbox account before relying on it.
   single `{arn, localMountPath}` object (staging, for the EFS
   mount) and no file system config at all in production, which
   uses RDS; the function defaults the missing production param to
-  `null` so `FileSystemConfigs` is omitted there. Update, tear
-  down any previous run, and re-run; neither warning nor error
+  `null` so `FileSystemConfigs` is omitted there. Update and re-run (the previous environment is fast-cleaned first); neither warning nor error
   should appear.
 - **Admin login redirect loop (`next=/admin/login...` nesting)** —
   an old harness version let Floci's trailing-slash stripping reach
   Django, so `/admin/login/` arrived as `/admin/login` and the
   Admin catch-all redirected to itself. Update to a harness version
   that logs `Floci trailing-slash entry point wrapper installed in
-  the disposable copy only`, tear down any previous run, and
-  re-run. This is an emulator event quirk, not a template bug: a
+  the disposable copy only`, re-run (the previous environment is fast-cleaned first). This is an emulator event quirk, not a template bug: a
   real Function URL preserves the slash.
 - **Admin upload re-renders the add form with an error** — the
   failure line now extracts the Admin `errorlist`/`errornote` text
@@ -355,16 +371,31 @@ sandbox account before relying on it.
   (so Lambda containers join the Compose network) and pins
   `AWS_ENDPOINT_URL`/`AWS_ENDPOINT_URL_S3` to `http://floci:4566`
   with fake credentials and path-style addressing in the disposable
-  copy only. Update, tear down any previous run, and re-run; the
+  copy only. Update and re-run (the previous environment is fast-cleaned first); the
   real `serverless.yml` never carries emulator endpoints.
 - **Production `migrate` fails with `port 5432 failed: Connection
   refused`** — an old harness version let Django dial the Floci
   container on 5432, but Floci proxies each RDS instance on a port
   in the 7001-7099 range. Update to a harness version that logs
   `Emulated production RDS endpoint: floci:<port> (Floci proxy
-  port, not 5432)`, tear down any previous run, and re-run. The
+  port, not 5432)`, re-run (the previous environment is fast-cleaned first). The
   real template keeps the 5432 default a real RDS endpoint needs;
   only the disposable copy gets the proxy `DB_PORT`.
+- **`ports are not available: exposing port TCP 127.0.0.1:7070 ...
+  forbidden by its access permissions`** — an old harness version
+  published the whole RDS proxy range (7001-7099) on the host, and
+  Windows reserves parts of that range (Hyper-V excluded ports), so
+  Floci could not start. Update and re-run: the range is no longer
+  published, because only the Lambda container needs it, over the
+  Compose network as `floci:<proxy-port>`.
+- **Teardown hangs for ~10 minutes** (for example
+  `aws_subnet... Still destroying`) — that is the full destroy path
+  hanging inside the emulator. Interrupt it (Ctrl+C; the state is
+  disposable) and re-run: default cleanup is now fast (Compose
+  down, sidecars, `local/.work`) and a plain re-run fast-cleans
+  first. `-FullTeardown` / `--full-teardown` remains available
+  when you deliberately want to prove `sls remove` and
+  `terraform destroy`.
 - **Browser proxy port already in use (8000/8001)** — the harness
   warns and continues without that stage's browser proxy; free the
   port and re-run, or use the curl examples above.
@@ -384,8 +415,8 @@ sandbox account before relying on it.
   stderr. The run
   stays up by default, so inspect Floci state
   (`docker compose -f local/compose.yaml logs`, `docker ps`) and
-  the access summary before tearing down with
-  `-Teardown` / `--teardown`.
+  the access summary before cleaning up with
+  `-Teardown` / `--teardown` (fast) or simply re-running.
 - **`The security token included in the request is invalid` during
   deploy or remove, or an `unrecognized property 'endpoint'`
   warning** — an old harness version relied on the unsupported
@@ -393,7 +424,7 @@ sandbox account before relying on it.
   emulator. Update to a harness version that logs `Installing
   serverless-localstack 1.4.0 in the disposable copy only` and
   `Serverless redirect preflight ok for staging (Floci loopback)`
-  before deploying, tear down any previous run, and re-run. The
+  before deploying, re-run (the previous environment is fast-cleaned first). The
   fake credentials are rejected by real AWS, so this error does not
   mean anything was changed there.
 - **Emulator quirks** — Floci is pinned to `2.6.0` because Lambda,
