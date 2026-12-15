@@ -26,15 +26,25 @@ param(
 
 $ErrorActionPreference = "Stop"
 $harness = Join-Path $PSScriptRoot "harness.py"
+$logFile = Join-Path $PSScriptRoot ".work\harness.log"
+
+function Write-HarnessFailure([string]$Message) {
+    # Wrapper failures happen before harness.py can log anything, so
+    # record them in the same log users send when reporting a run.
+    $workDir = Split-Path $logFile -Parent
+    New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+    Add-Content -Path $logFile -Value "[floci-harness] FAILED: $Message"
+    Write-Error $Message
+}
 
 $python = Get-Command python -ErrorAction SilentlyContinue
 if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue }
 if (-not $python) {
-    Write-Error "Python 3.11+ not found on PATH. Install it and re-run."
+    Write-HarnessFailure "Python 3.11+ not found on PATH. Install it and re-run."
     exit 1
 }
 if ($Keep -and $NoKeep) {
-    Write-Error "Use either -Keep (the default) or -NoKeep, not both."
+    Write-HarnessFailure "Use either -Keep (the default) or -NoKeep, not both."
     exit 1
 }
 

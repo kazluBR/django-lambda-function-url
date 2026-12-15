@@ -99,7 +99,14 @@ Admin URLs, Admin username, and where the password lives; the
 password itself is never printed). Before re-running, tear the kept
 run down first with `-Teardown` / `--teardown`; the harness refuses
 to start over a previous run. If a stage fails, the failing command
-is printed and the full log is in `local/.work/harness.log`.
+is printed and the full log is in `local/.work/harness.log`. The
+final `[floci-harness] FAILED: ...` reason is written into that log
+as well as to stderr, including unexpected exceptions, so sending
+`harness.log` is enough to report a failure; terminal scrollback is
+not required. Function URL checks log each sub-step and HTTP status
+(hello, Admin login page, Admin login POST, Admin add page, upload
+POST) with cookie names only, and failure snippets scrub passwords,
+cookies, CSRF tokens, resolved SSM values, and form values.
 
 ## Manual testing while a run is kept
 
@@ -307,8 +314,10 @@ sandbox account before relying on it.
 - **First run is slow** — expected: image pulls, both Docker builds
   (including the test suite inside the build), Terraform provider
   downloads, and the production RDS container start.
-- **A stage fails mid-run** — read the failing command in the
-  console output and the tail of `local/.work/harness.log`. The run
+- **A stage fails mid-run** — read the `[floci-harness] FAILED:`
+  line and the preceding sub-step/HTTP-status lines in
+  `local/.work/harness.log`; the same failure is also printed to
+  stderr. The run
   stays up by default, so inspect Floci state
   (`docker compose -f local/compose.yaml logs`, `docker ps`) and
   the access summary before tearing down with

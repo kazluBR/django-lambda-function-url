@@ -21,6 +21,7 @@ what this proves and what it does not prove.
 from __future__ import annotations
 
 import argparse
+import html as html_lib
 import base64
 import http.client
 import json
@@ -74,6 +75,63 @@ def log(message: str) -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     with LOG_FILE.open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")
+
+
+def safe_text(text: object, limit: int | None = None) -> str:
+    """Return diagnostic text with secrets and form values scrubbed.
+
+    Failure messages and response-body snippets are written to
+    harness.log, the artifact users paste into bug reports. Resolved
+    SSM values, passwords, cookies, CSRF tokens, and HTML form values
+    must therefore never survive into that text.
+    """
+
+    result = str(text)
+    for value in RESOLVED_SSM_ENV.values():
+        if len(value) >= 4:
+            result = result.replace(value, "[redacted]")
+    result = re.sub(
+        r"(?i)\b(password|passwd|secret|token|sessionid|csrftoken)"
+        r"(\s*[=:]\s*)[^\s&;,<\"']+",
+        r"\1\2[redacted]",
+        result,
+    )
+    result = re.sub(
+        r"(?i)(\bvalue\s*=\s*)([\"'])(.*?)\2",
+        r"\1\2[redacted]\2",
+        result,
+        flags=re.DOTALL,
+    )
+    result = " ".join(result.split())
+    if limit is not None and len(result) > limit:
+        result = result[:limit] + "..."
+    return result
+
+
+def log_failure(error: BaseException) -> None:
+    """Write the final failure to harness.log as well as stderr.
+
+    The log file is what users send when a run fails, so the reason
+    must be in it even when the terminal scrollback is gone. If the
+    log itself cannot be written, stderr still gets the message.
+    """
+
+    message = f"FAILED: {type(error).__name__}: {safe_text(error)}"
+    try:
+        log(message)
+        log(
+            "Full log: local/.work/harness.log. If reporting this, "
+            "send that file; it includes the FAILED line above."
+        )
+    except Exception:
+        pass
+    print(f"\n[floci-harness] {message}", file=sys.stderr)
+    print(
+        "[floci-harness] Full log: local/.work/harness.log. "
+        "If reporting this, send that file; it includes the FAILED "
+        "line above.",
+        file=sys.stderr,
+    )
 
 
 def guard_environment() -> None:
@@ -894,61 +952,116 @@ class FunctionUrlClient:
             text = response.read().decode("utf-8", errors="replace")
             response_headers = {k.lower(): v for k, v in response.getheaders()}
             for header in response.msg.get_all("Set-Cookie") or []:
-                pair = header.split(";", 1)[0]
-                if "=" in pair:
-                    name, value = pair.split("=", 1)
-                    self.cookies[name.strip()] = value.strip()
+                # Some emulator/proxy paths combine several cookies
+                # into one Set-Cookie header. Parse every name=value
+                # pair at a cookie boundary, skipping attributes such
+                # as Path=/ and the comma inside an expires date.
+                for name, value in re.findall(
+                    r"(?:^|,\s*)([A-Za-z0-9_-]+)=([^;,]*)", header
+                ):
+                    if name.lower() not in {
+                        "domain", "expires", "max-age", "path", "samesite",
+                    }:
+                        self.cookies[name.strip()] = value.strip()
             return response.status, response_headers, text
         finally:
             connection.close()
 
 
-def csrf_token(html: str) -> str:
-    match = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', html)
-    if not match:
-        raise HarnessError("CSRF token not found in Admin page.")
-    return match.group(1)
+def csrf_token(html: str, context: str = "Admin page") -> str:
+    """Extract the CSRF token regardless of input attribute order."""
+
+    for tag in re.findall(r"<input\b[^>]*>", html, flags=re.IGNORECASE):
+        attributes = {
+            name.lower(): html_lib.unescape(value)
+            for name, _quote, value in re.findall(
+                r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*([\"'])(.*?)\2",
+                tag,
+                flags=re.DOTALL,
+            )
+        }
+        if attributes.get("name") == "csrfmiddlewaretoken":
+            token = attributes.get("value", "")
+            if token:
+                return token
+    raise HarnessError(
+        f"CSRF token not found in {context}: {safe_text(html, 500)}"
+    )
 
 
 def check_stage(stage: str, url: str) -> None:
     log(f"Checking {stage} Function URL: {url}")
     client = FunctionUrlClient(url)
 
+    log(f"  {stage} hello view GET /")
     status, _, body = client.request("GET", "/")
+    log(f"  {stage} hello view HTTP {status}")
     if status != 200 or "Hello" not in body:
-        raise HarnessError(f"{stage} hello view failed: HTTP {status}: {body[:300]}")
+        raise HarnessError(
+            f"{stage} hello view failed: HTTP {status}: "
+            f"{safe_text(body, 500)}"
+        )
     log(f"  hello view ok (HTTP {status})")
 
+    log(f"  {stage} Admin login page GET /admin/login/?next=/admin/")
     status, _, body = client.request("GET", "/admin/login/?next=/admin/")
+    log(
+        f"  {stage} Admin login page HTTP {status}; "
+        f"cookies present: {sorted(client.cookies)}"
+    )
     if status != 200:
-        raise HarnessError(f"{stage} Admin login page failed: HTTP {status}")
+        raise HarnessError(
+            f"{stage} Admin login page failed: HTTP {status}: "
+            f"{safe_text(body, 500)}"
+        )
+    log(
+        f"  reading {stage} superuser username/password from "
+        "emulated SSM (values not logged)"
+    )
     username = ssm_value(f"/{stage}/django/superuser-username")
     password = ssm_value(f"/{stage}/django/superuser-password")
     form = urllib.parse.urlencode(
         {
-            "csrfmiddlewaretoken": csrf_token(body),
+            "csrfmiddlewaretoken": csrf_token(
+                body, f"{stage} Admin login page"
+            ),
             "username": username,
             "password": password,
             "next": "/admin/",
         }
     ).encode()
+    log(f"  {stage} Admin login POST /admin/login/?next=/admin/")
     status, headers, body = client.request(
         "POST", "/admin/login/?next=/admin/", form,
         "application/x-www-form-urlencoded",
     )
+    log(
+        f"  {stage} Admin login POST HTTP {status}; "
+        f"cookies present: {sorted(client.cookies)}"
+    )
     if status not in (301, 302):
         raise HarnessError(
-            f"{stage} Admin login failed: HTTP {status}: {body[:300]}"
+            f"{stage} Admin login failed: HTTP {status}: "
+            f"{safe_text(body, 500)}"
         )
     log("  Admin login ok")
 
+    log(f"  {stage} Admin add page GET /admin/app/category/add/")
     status, _, body = client.request("GET", "/admin/app/category/add/")
+    log(
+        f"  {stage} Admin add page HTTP {status}; "
+        f"cookies present: {sorted(client.cookies)}"
+    )
     if status != 200:
-        raise HarnessError(f"{stage} Admin add page failed: HTTP {status}")
+        raise HarnessError(
+            f"{stage} Admin add page failed: HTTP {status}: "
+            f"{safe_text(body, 500)}"
+        )
     boundary = "----floci-harness-boundary"
     parts = [
         f"--{boundary}\r\nContent-Disposition: form-data; "
-        f'name="csrfmiddlewaretoken"\r\n\r\n{csrf_token(body)}\r\n',
+        f'name="csrfmiddlewaretoken"\r\n\r\n'
+        f'{csrf_token(body, f"{stage} Admin add page")}\r\n',
         f"--{boundary}\r\nContent-Disposition: form-data; "
         f'name="name"\r\n\r\nLocal harness {stage}\r\n',
         f"--{boundary}\r\nContent-Disposition: form-data; "
@@ -958,19 +1071,23 @@ def check_stage(stage: str, url: str) -> None:
         "Content-Type: image/png\r\n\r\n",
     ]
     payload = "".join(parts).encode() + PNG_1X1 + f"\r\n--{boundary}--\r\n".encode()
+    log(f"  {stage} Admin image upload POST /admin/app/category/add/")
     status, headers, body = client.request(
         "POST", "/admin/app/category/add/", payload,
         f"multipart/form-data; boundary={boundary}",
     )
+    log(f"  {stage} Admin image upload POST HTTP {status}")
     if status not in (301, 302):
         raise HarnessError(
-            f"{stage} Admin image upload failed: HTTP {status}: {body[:500]}"
+            f"{stage} Admin image upload failed: HTTP {status}: "
+            f"{safe_text(body, 500)}"
         )
     log("  Admin image upload accepted")
 
     bucket_parameter = (
         "/staging/bucket/db" if stage == "staging" else "/production/bucket/storage"
     )
+    log(f"  reading {stage} upload bucket from emulated SSM")
     bucket = ssm_value(bucket_parameter)
     listing = aws_json(
         "s3api", "list-objects-v2", "--bucket", bucket,
@@ -996,14 +1113,23 @@ def print_access_summary(urls: dict[str, str]) -> None:
         host = urllib.parse.urlparse(url).hostname or ""
         try:
             username = ssm_value(f"/{stage}/django/superuser-username")
-        except Exception:
+        except Exception as error:
+            log(
+                f"  WARNING: could not read {stage} Admin username "
+                f"from emulated SSM: {type(error).__name__}: "
+                f"{safe_text(error)}"
+            )
             username = "site-owner (check SSM if changed)"
         log(f"  {stage} hello: {url}")
         log(f"  {stage} Admin: {url.rstrip('/')}/admin/")
         try:
             log(f"  {stage} Lambda function: {function_name(stage)}")
-        except Exception:
-            pass
+        except Exception as error:
+            log(
+                f"  WARNING: could not derive {stage} Lambda function "
+                f"name for the access summary: {type(error).__name__}: "
+                f"{safe_text(error)}"
+            )
         log(f"  {stage} Admin username: {username}")
         log(
             f"  {stage} Admin password: read SSM "
@@ -1096,7 +1222,7 @@ def teardown(state: dict) -> None:
             ensure_ssm_env()
             assert_serverless_copy_safe()
         except HarnessError as error:
-            failures.append(str(error))
+            failures.append(f"{type(error).__name__}: {safe_text(error)}")
             deployed = []
     for stage in reversed(deployed):
         try:
@@ -1115,12 +1241,12 @@ def teardown(state: dict) -> None:
                         f"({result.returncode})"
                     )
         except HarnessError as error:
-            failures.append(str(error))
+            failures.append(f"{type(error).__name__}: {safe_text(error)}")
     for stage in reversed(state.get("applied", [])):
         try:
             terraform(stage, "destroy", "-auto-approve")
         except HarnessError as error:
-            failures.append(str(error))
+            failures.append(f"{type(error).__name__}: {safe_text(error)}")
     failures.extend(cleanup_compose_network())
     save_state({"applied": [], "deployed": []})
     if failures:
@@ -1195,17 +1321,31 @@ def run_harness(keep: bool = True) -> None:
             invoke_command(stage, "createsuperuser")
             check_stage(stage, url)
         log("All harness checks passed for staging and production.")
-    except BaseException:
+    except BaseException as error:
+        log(
+            f"Run failed with {type(error).__name__}: {safe_text(error)}"
+        )
         if keep:
-            log("Run failed; leaving Floci and both environments up")
+            log("Leaving Floci and both environments up")
             log("for inspection (keep is the default).")
-            print_access_summary(urls)
+            try:
+                print_access_summary(urls)
+            except Exception as summary_error:
+                log(
+                    "WARNING: access summary failed: "
+                    f"{type(summary_error).__name__}: "
+                    f"{safe_text(summary_error)}"
+                )
             log("Tear down later with the --teardown option.")
         else:
             try:
                 teardown(state)
-            except HarnessError as teardown_error:
-                log(f"WARNING: {teardown_error}")
+            except Exception as teardown_error:
+                log(
+                    "WARNING: teardown after failure also failed: "
+                    f"{type(teardown_error).__name__}: "
+                    f"{safe_text(teardown_error)}"
+                )
         raise
     if keep:
         log("Keep is the default: staging and production stay running")
@@ -1215,8 +1355,16 @@ def run_harness(keep: bool = True) -> None:
         teardown(state)
 
 
+class HarnessArgumentParser(argparse.ArgumentParser):
+    """Argument parser that also records usage errors in harness.log."""
+
+    def error(self, message: str) -> None:
+        log_failure(HarnessError(f"Invalid harness arguments: {message}"))
+        super().error(message)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = HarnessArgumentParser(description=__doc__)
     parser.add_argument(
         "--keep",
         dest="keep",
@@ -1235,22 +1383,26 @@ def main() -> int:
         action="store_true",
         help="tear down a previous kept run and exit",
     )
-    args = parser.parse_args()
     try:
+        args = parser.parse_args()
         guard_environment()
         if args.teardown:
             check_prerequisites()
             teardown(load_state())
         else:
             run_harness(keep=args.keep)
+    except SystemExit as error:
+        # --help exits 0; invalid arguments were already recorded by
+        # HarnessArgumentParser.error before argparse printed usage.
+        return int(error.code or 0)
+    except KeyboardInterrupt as error:
+        log_failure(error)
+        return 130
     except HarnessError as error:
-        print(f"\n[floci-harness] FAILED: {error}", file=sys.stderr)
-        print(
-            "[floci-harness] Full log: local/.work/harness.log. "
-            "If reporting this, paste the failing stage output and "
-            "the last 50 log lines.",
-            file=sys.stderr,
-        )
+        log_failure(error)
+        return 1
+    except Exception as error:
+        log_failure(error)
         return 1
     return 0
 
