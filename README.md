@@ -7,8 +7,9 @@
 - Python 3.13
 - Node 22 LTS (see `.nvmrc`; `nvm use` picks it up)
 - Docker
-- Terraform >= 1.5, < 2.0 (providers are pinned exactly in
-  `infra/<stage>/versions.tf`, with the lock file versioned)
+- Terraform >= 1.11, < 2.0 (the native S3 state lock needs 1.11;
+  providers are pinned exactly in `infra/<stage>/versions.tf`, with
+  the lock file versioned)
 - AWS Account
 
 ## Running Locally
@@ -41,7 +42,9 @@ database of a few MB costs cents per month.
 
 - Put AWS credentials on your PC
 - Go to infra staging resources: `cd infra/staging`
-- Initialize terraform: `terraform init`
+- Initialize terraform with local state: `terraform init -backend=false`
+  (the S3 backend in `backend.tf` is for the deploy pipeline; see
+  "CI/CD Configuration" below)
 - Create all resources: `terraform apply`
 
 - Install packages: `npm ci` (installs the exact pinned Serverless
@@ -72,7 +75,9 @@ exists, even idle.
 
 - Put AWS credentials on your PC
 - Go to infra production resources: `cd infra/production`
-- Initialize terraform: `terraform init`
+- Initialize terraform with local state: `terraform init -backend=false`
+  (the S3 backend in `backend.tf` is for the deploy pipeline; see
+  "CI/CD Configuration" below)
 - Create all resources: `terraform apply`
 
 - Deploy on AWS: `npx sls deploy -s production`
@@ -183,10 +188,77 @@ this template. Terraform providers are pinned the same way, in
 
 ## CI/CD Configuration
 
-- Follow the steps to configure a github actions OIDC Provider on AWS: https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services
-- Configure staging and production environments in your github repository
-- Create the AWS_ASSUME_ROLE secret in each of the environments with the arn of the role created in the first step.
-- Now you can see the pipeline working [here](https://github.com/kazluBR/django-lambda-function-url/actions). When pushing the staging branch, the deploy will update the staging environment and when doing it in the master, the production environment.
+Pull request CI (`.github/workflows/ci.yml`) runs tests, deployment
+checks, Terraform validation and image builds with no AWS credentials.
+The deploy workflow (`.github/workflows/pipeline.yml`) is **manual by
+default**: merging or pushing never deploys anything. It always runs
+in this order, with no way to skip a step:
+
+1. `terraform apply` for the chosen environment, because Terraform
+   creates the infrastructure and publishes the SSM parameters the
+   Serverless deploy reads.
+2. Build the Lambda image.
+3. `sls deploy` for the stage.
+4. Migrations by invoking the function (production also runs
+   `collectstatic`).
+
+If you do not want the workflow to execute anything, disable the whole
+workflow in the GitHub Actions tab. There is no pipeline-on-without-
+Terraform mode. Running Terraform and then Serverless manually from
+your machine, in the same order, is the supported alternative for
+whoever does not use the pipeline.
+
+### One-time setup per environment
+
+Do this once per AWS account and environment, before the first manual
+run. Nothing here is created by the workflow itself.
+
+1. **Bootstrap the Terraform state bucket.** Remote state is mandatory
+   in the pipeline: without it, every run starts from empty state and
+   tries to recreate everything, which can duplicate resources,
+   collide names and leave orphaned cost. The bucket must exist before
+   the backend that stores state in it, so create it manually, outside
+   the workflow. Pick a globally unique name of your own:
+
+   ```bash
+   aws s3api create-bucket --bucket <your-unique-state-bucket> --region us-east-1
+   aws s3api put-bucket-versioning --bucket <your-unique-state-bucket> \
+     --versioning-configuration Status=Enabled
+   aws s3api put-bucket-encryption --bucket <your-unique-state-bucket> \
+     --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+   aws s3api put-public-access-block --bucket <your-unique-state-bucket> \
+     --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   ```
+
+   Versioning protects state recovery, encryption is on by default,
+   and public access is fully blocked. As a further step, add a bucket
+   policy that denies non-TLS requests. The state file is small, so
+   the bucket costs cents. The backend is S3 only, with the native
+   lock file (`use_lockfile = true`, Terraform >= 1.11): locking is a
+   `.tflock` object next to the state, created with a conditional
+   write. If you already have local state, run `terraform init` with
+   the same `-backend-config` values the workflow uses, once, to
+   migrate it; otherwise the first pipeline run starts the remote
+   state.
+
+2. **Create the GitHub OIDC role** in that account, following
+   [`infra/github-oidc/README.md`](infra/github-oidc/README.md). The
+   default role can provision the environment, use the state bucket
+   and deploy the function, with permissions enumerated and scoped to
+   this template's resource names. No long-lived AWS access key goes
+   into GitHub, ever.
+
+3. **Create the GitHub environment** (`staging` or `production`, with
+   protection rules if you want approval before a deploy) and set its
+   variables, replacing the placeholders with your own values:
+   `AWS_ROLE_ARN` (the OIDC role), `AWS_REGION`, `TF_STATE_BUCKET`
+   (the bucket from step 1) and, after the first deploy reveals the
+   Function URL host, `DJANGO_ALLOWED_HOST` (see "ALLOWED_HOSTS in
+   two steps" above).
+
+Then run the **Deploy** workflow manually from the Actions tab:
+deploy `staging` from the `staging` branch and `production` from
+`master`; the workflow refuses any other combination.
 
 ## TODO
 
