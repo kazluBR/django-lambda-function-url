@@ -10,7 +10,8 @@ directory removes it completely.
 One run:
 
 1. starts Floci (`floci/floci:2.6.0`, exact version pinned in
-   `compose.yaml`) published only on `127.0.0.1:4566`;
+   `compose.yaml`) published only on loopback (`127.0.0.1:4566`,
+   plus the RDS proxy range `127.0.0.1:7001-7099`);
 2. applies the staging and production Terraform environments against
    the emulator, from disposable copies under `local/.work` with
    local state and endpoint overrides;
@@ -33,8 +34,10 @@ One run:
 7. calls each Function URL: hello view, Admin login, and an image
    upload through the Admin, verified afterwards in emulated S3;
 8. leaves Floci, staging, and production running for manual testing
-   (keep is the default, including after a failure), prints an
-   access summary for both environments, and waits for an explicit
+   (keep is the default, including after a failure), starts loopback
+   browser proxies (staging `http://127.0.0.1:8000/admin/`,
+   production `http://127.0.0.1:8001/admin/`), prints an access
+   summary for both environments, and waits for an explicit
    teardown. Pass `-NoKeep` / `--no-keep` to tear everything down
    (`sls remove`, `terraform destroy`, `docker compose down -v`) at
    the end instead. The run log stays at `local/.work/harness.log`.
@@ -121,14 +124,21 @@ Both environments live in the same Floci instance at
 and SSM parameters. The harness prints each environment's Function
 URL at the end of the run; you can also read them back at any time.
 
-The emulated Function URL hostname may not resolve in a browser,
-and there is no local TLS termination for it, so opening the URL
-directly in a browser is not the reliable path. Instead, call
-`127.0.0.1:4566` and send the Function URL host in the `Host`
-header plus `X-Forwarded-Proto: https` (simulating the HTTPS
-termination a real Function URL provides, which Django's secure
-cookies and CSRF checks expect). That is exactly what the harness
-itself does.
+For browser access, the harness starts a loopback reverse proxy
+per stage once its Function URL host is known: staging at
+`http://127.0.0.1:8000/admin/`, production at
+`http://127.0.0.1:8001/admin/`. Each proxy (stdlib-only
+`local/browser_proxy.py` in a pinned Python image, Compose profile
+`browser`) injects the Function URL host in `Host` plus
+`X-Forwarded-Proto: https`, rewrites `Origin`/`Referer` to the
+emulated HTTPS origin for Django's CSRF checks, and forwards
+method, body, cookies, and redirects to Floci. The proxies persist
+while the run is kept and are removed by teardown. If a proxy port
+is already in use the harness warns and continues; manual access
+then stays curl-only. The emulated Function URL hostname itself
+may not resolve in a browser and has no local TLS termination, so
+opening it directly is not the reliable path; the curl examples
+below send the same headers by hand, exactly like the harness.
 
 Serverless Framework names each function
 `<service>-<stage>-<function key>`, so this template deploys
@@ -217,8 +227,9 @@ When you are done, tear everything down, then re-run if needed:
 
 ## Safety: it cannot talk to real AWS
 
-- The endpoint is hard-coded to `http://127.0.0.1:4566` and Floci is
-  published on loopback only.
+- The endpoint is hard-coded to `http://127.0.0.1:4566` and Floci
+  (plus the RDS proxy range and the browser proxies on 8000/8001)
+  is published on loopback only.
 - Credentials are the fake pair `test`/`test` everywhere: Compose,
   Terraform provider override, Serverless, and the AWS CLI calls.
 - Before any call, the harness aborts if an inherited
@@ -291,7 +302,7 @@ emulator setup.
 | Both Terraform environments apply end to end, including VPC, security groups, EFS access point, RDS PostgreSQL 17, S3, IAM roles, SSM parameters, and CloudFront resources as API objects | Real AWS networking behavior: VPC routing, security group enforcement, EFS over NFS, or RDS managed behavior, backups, and failover |
 | Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless, redirected to the emulator by the harness-only plugin in the disposable copy, builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
 | The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, AWS-side request handling, and real path preservation (Floci strips the trailing slash from event paths, so the disposable copy restores it with a harness-only wrapper; that does not prove a real Function URL preserves paths, only that Django behaves once the path is intact) |
-| Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container | SQLite-on-EFS locking under real parallel traffic, or production database performance |
+| Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container (Floci proxies RDS on a 7001-7099 port, not 5432, so the harness advertises the Compose hostname `floci` as the RDS endpoint host, discovers the proxy port from `DescribeDBInstances`, and injects it as `DB_PORT` into the disposable copy only) | SQLite-on-EFS locking under real parallel traffic, production database performance, or real RDS endpoint/port behavior (a real RDS endpoint serves 5432; the proxy port is emulator-only) |
 | Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends an ASCII PPM image because Floci's Function URL event handling corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so the upload check deliberately uses an ASCII image; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
 
@@ -346,6 +357,17 @@ sandbox account before relying on it.
   with fake credentials and path-style addressing in the disposable
   copy only. Update, tear down any previous run, and re-run; the
   real `serverless.yml` never carries emulator endpoints.
+- **Production `migrate` fails with `port 5432 failed: Connection
+  refused`** — an old harness version let Django dial the Floci
+  container on 5432, but Floci proxies each RDS instance on a port
+  in the 7001-7099 range. Update to a harness version that logs
+  `Emulated production RDS endpoint: floci:<port> (Floci proxy
+  port, not 5432)`, tear down any previous run, and re-run. The
+  real template keeps the 5432 default a real RDS endpoint needs;
+  only the disposable copy gets the proxy `DB_PORT`.
+- **Browser proxy port already in use (8000/8001)** — the harness
+  warns and continues without that stage's browser proxy; free the
+  port and re-run, or use the curl examples above.
 - **`Docker daemon is not reachable`** — start Docker Desktop and
   wait until it reports running, then re-run.
 - **Terraform or Node version errors** — the harness enforces

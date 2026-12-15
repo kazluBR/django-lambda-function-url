@@ -26,11 +26,60 @@ services:
       # not resolve on Windows Docker Desktop, so docker push fails
       # with "no such host" before it can reach the emulator.
       FLOCI_SERVICES_ECR_URI_STYLE: path
+      # RDS data plane: Floci proxies each DB instance on a port in
+      # the 7001-7099 range, not on 5432. Advertise the Compose
+      # service name so the endpoint Terraform stores in SSM
+      # (/production/database/endpoint) resolves from inside the
+      # Lambda container, which joins this network; the harness
+      # reads the proxy port from DescribeDBInstances and injects
+      # it as DB_PORT into the disposable copy only. Without this,
+      # Django dials the Floci container on 5432 and is refused.
+      FLOCI_SERVICES_RDS_ENDPOINT_HOST: floci
     ports:
       # Loopback only: the emulator is never exposed to the network.
       - "127.0.0.1:4566:4566"
+      # RDS proxy range, loopback only, so the harness can also
+      # probe the production database port from the host.
+      - "127.0.0.1:7001-7099:7001-7099"
     volumes:
       # Floci runs Lambda and RDS as real Docker containers, so it
       # needs access to the host Docker daemon. Only run this harness
       # on a machine you trust, with code you trust.
       - /var/run/docker.sock:/var/run/docker.sock
+
+  # Browser proxies for manual testing: the emulated Function URL
+  # hostname does not resolve in a browser and has no local TLS, so
+  # these loopback proxies inject the Function URL Host header and
+  # X-Forwarded-Proto: https and forward to Floci. The harness starts
+  # each one (profile "browser") once that stage's Function URL host
+  # is known, passing it through the environment below; a plain
+  # `docker compose up` does not start them. Teardown removes them
+  # with the rest of the Compose project. Stdlib-only proxy script,
+  # exact Python image pinned like the Floci image.
+  browser-staging:
+    profiles: ["browser"]
+    image: python:3.13.7-alpine3.22
+    command: ["python", "/proxy/browser_proxy.py"]
+    environment:
+      FLOCI_FUNCTION_HOST: ${FLOCI_BROWSER_STAGING_HOST:-placeholder.invalid}
+      FLOCI_PROXY_LISTEN_PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./browser_proxy.py:/proxy/browser_proxy.py:ro
+    depends_on:
+      - floci
+
+  browser-production:
+    profiles: ["browser"]
+    image: python:3.13.7-alpine3.22
+    command: ["python", "/proxy/browser_proxy.py"]
+    environment:
+      FLOCI_FUNCTION_HOST: ${FLOCI_BROWSER_PRODUCTION_HOST:-placeholder.invalid}
+      FLOCI_PROXY_LISTEN_PORT: "8001"
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./browser_proxy.py:/proxy/browser_proxy.py:ro
+    depends_on:
+      - floci

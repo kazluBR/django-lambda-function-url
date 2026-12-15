@@ -41,6 +41,8 @@ REGION = "us-east-1"
 STAGES = ("staging", "production")
 FLOCI_IMAGE = "floci/floci:2.6.0"
 SERVERLESS_LOCALSTACK_VERSION = "1.4.0"
+BROWSER_PORTS = {"staging": 8000, "production": 8001}
+BROWSER_PROXIES: dict[str, str] = {}
 
 LOCAL_DIR = Path(__file__).resolve().parent
 ROOT = LOCAL_DIR.parent
@@ -285,18 +287,23 @@ def check_prerequisites() -> None:
         raise HarnessError("Python 3.11+ is required to run the harness.")
 
 
-def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def compose(
+    *args: str,
+    check: bool = True,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return run(
         ["docker", "compose", "-f", str(LOCAL_DIR / "compose.yaml"), *args],
         cwd=LOCAL_DIR,
         check=check,
+        extra_env=extra_env,
     )
 
 
-def port_in_use() -> bool:
+def port_in_use(port: int = 4566) -> bool:
     with socket.socket() as sock:
         sock.settimeout(1)
-        return sock.connect_ex(("127.0.0.1", 4566)) == 0
+        return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
 def aws_json(*args: str, sensitive: bool = False) -> dict:
@@ -623,6 +630,120 @@ def fetch_ssm_env(
     return env, metadata
 
 
+def configure_rds_proxy_copy() -> None:
+    """Point production Django at Floci's RDS proxy port, copy only.
+
+    Terraform stores only the DB address in SSM
+    (/production/database/endpoint); Django reads the port from
+    DB_PORT, defaulting to 5432. Floci does not serve PostgreSQL on
+    5432: each DB instance is proxied on a port in the 7001-7099
+    range (published on loopback in compose.yaml, advertised host
+    "floci" via FLOCI_SERVICES_RDS_ENDPOINT_HOST so the address
+    resolves inside the Lambda container). Discover the real proxy
+    port from DescribeDBInstances, wait until it accepts TCP from
+    the host, and inject DB_PORT into the disposable serverless.yml
+    production environment. The real template keeps the 5432
+    default a real RDS endpoint needs.
+    """
+    data = aws_json("rds", "describe-db-instances", "--output", "json")
+    instances = data.get("DBInstances") or []
+    candidates = [
+        item for item in instances
+        if str(item.get("Engine", "")).startswith("postgres")
+    ]
+    production = [
+        item for item in candidates
+        if "production" in str(item.get("DBInstanceIdentifier", ""))
+    ]
+    chosen = production or candidates
+    if len(chosen) != 1:
+        raise HarnessError(
+            "Expected exactly one emulated production PostgreSQL "
+            f"instance, found {len(chosen)}; cannot discover the "
+            "Floci RDS proxy port."
+        )
+    endpoint = chosen[0].get("Endpoint") or {}
+    address = str(endpoint.get("Address") or "")
+    port = endpoint.get("Port")
+    if not address or not isinstance(port, int) or not 7001 <= port <= 7099:
+        raise HarnessError(
+            f"Unexpected emulated RDS endpoint {address!r}:{port!r}; "
+            "expected a proxy port in the 7001-7099 range."
+        )
+    log(
+        f"Emulated production RDS endpoint: {address}:{port} "
+        "(Floci proxy port, not 5432)"
+    )
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        with socket.socket() as sock:
+            sock.settimeout(2)
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(3)
+    else:
+        raise HarnessError(
+            f"Emulated RDS proxy port {port} did not accept TCP "
+            "connections on 127.0.0.1 in time."
+        )
+    path = APP_COPY / "serverless.yml"
+    text = path.read_text(encoding="utf-8")
+    if "DB_PORT:" in text:
+        raise HarnessError(
+            "Disposable serverless.yml already defines DB_PORT; aborting."
+        )
+    anchor = re.compile(r"(?m)^(      RDS_POSTGRES_DB_HOST: .*\n)")
+    if len(anchor.findall(text)) != 1:
+        raise HarnessError(
+            "Could not find the production RDS_POSTGRES_DB_HOST anchor "
+            "in the disposable serverless.yml; refusing to guess "
+            "where to inject the Floci RDS proxy port."
+        )
+    text = anchor.sub(
+        r"\1"
+        "      # Local Floci harness only: RDS proxy port (7001-7099),\n"
+        "      # discovered from DescribeDBInstances. Real RDS uses 5432.\n"
+        f"      DB_PORT: '{port}'\n",
+        text,
+        count=1,
+    )
+    path.write_text(text, encoding="utf-8")
+    log("  DB_PORT injected into the disposable copy only")
+
+
+def start_browser_proxy(stage: str, host: str) -> None:
+    """Start the loopback browser proxy for one stage, best effort.
+
+    Manual-testing convenience only: a proxy failure (for example
+    port 8000 already in use) warns and leaves the harness checks
+    unaffected. The proxy is a Compose profile service, so it
+    persists after the harness exits with keep and is removed by
+    teardown's compose down.
+    """
+    port = BROWSER_PORTS[stage]
+    if port_in_use(port):
+        log(
+            f"  WARNING: 127.0.0.1:{port} is already in use; "
+            f"{stage} browser proxy not started"
+        )
+        return
+    env_name = f"FLOCI_BROWSER_{stage.upper()}_HOST"
+    result = compose(
+        "--profile", "browser", "up", "-d", f"browser-{stage}",
+        check=False,
+        extra_env={env_name: host},
+    )
+    if result.returncode != 0:
+        log(
+            f"  WARNING: {stage} browser proxy failed to start; "
+            "manual access stays curl-only (see local/README.md)"
+        )
+        return
+    BROWSER_PROXIES[stage] = f"http://127.0.0.1:{port}"
+    log(f"  {stage} browser proxy: http://127.0.0.1:{port}/admin/")
+
+
+
 def resolve_ssm_references() -> None:
     """Remove every ${ssm:...} reference from the disposable copy.
 
@@ -753,6 +874,11 @@ def assert_serverless_copy_safe() -> None:
         raise HarnessError(
             "Refusing to run Serverless: ${ssm:...} references remain in "
             "the disposable copy and would bypass the emulator endpoint."
+        )
+    if not re.search(r"(?m)^      DB_PORT: '[0-9]+'$", text):
+        raise HarnessError(
+            "Disposable serverless.yml lost the Floci RDS proxy DB_PORT; "
+            "refusing to deploy production against port 5432."
         )
     plugin_package = (
         APP_COPY / "node_modules" / "serverless-localstack" / "package.json"
@@ -1442,6 +1568,10 @@ def print_access_summary(urls: dict[str, str]) -> None:
             username = "site-owner (check SSM if changed)"
         log(f"  {stage} hello: {url}")
         log(f"  {stage} Admin: {url.rstrip('/')}/admin/")
+        proxy = BROWSER_PROXIES.get(stage)
+        if proxy:
+            log(f"  {stage} browser hello: {proxy}/")
+            log(f"  {stage} browser Admin: {proxy}/admin/")
         try:
             log(f"  {stage} Lambda function: {function_name(stage)}")
         except Exception as error:
@@ -1461,9 +1591,10 @@ def print_access_summary(urls: dict[str, str]) -> None:
             f'-H "Host: {host}:4566" -H "X-Forwarded-Proto: https" '
             "http://127.0.0.1:4566/"
         )
-    log("  Browser note: the emulated Function URL hostname may not")
-    log("  resolve or terminate TLS locally; use the curl/PowerShell")
-    log("  examples in local/README.md for manual checks.")
+    log("  Browser note: open the 127.0.0.1 browser URLs above; the")
+    log("  emulated Function URL hostname itself may not resolve or")
+    log("  terminate TLS locally. curl/PowerShell examples are in")
+    log("  local/README.md.")
     log("  Tear down when done: .\\local\\run.ps1 -Teardown")
     log("  (macOS/Linux: ./local/run.sh --teardown)")
 
@@ -1481,7 +1612,10 @@ def cleanup_compose_network() -> list[str]:
     failures: list[str] = []
     network = "django-lambda-floci_default"
     for attempt in range(3):
-        result = compose("down", "-v", "--remove-orphans", check=False)
+        result = compose(
+            "--profile", "browser", "down", "-v", "--remove-orphans",
+            check=False,
+        )
         inspect = run(
             [
                 "docker", "network", "inspect", network,
@@ -1505,7 +1639,7 @@ def cleanup_compose_network() -> list[str]:
         removable = [
             name for name in attached
             if name.startswith(("floci-", "floci_"))
-            or name == "django-lambda-floci-floci-1"
+            or name.startswith("django-lambda-floci-")
         ]
         unknown = [name for name in attached if name not in removable]
         if unknown:
@@ -1607,7 +1741,7 @@ def run_harness(keep: bool = True) -> None:
     state = {"applied": [], "deployed": []}
     save_state(state)
     try:
-        compose("up", "-d")
+        compose("up", "-d", "floci")
         wait_for_floci()
         prepare_copies()
         for stage in STAGES:
@@ -1617,6 +1751,7 @@ def run_harness(keep: bool = True) -> None:
             save_state(state)
             terraform(stage, "init")
             terraform(stage, "apply", "-auto-approve")
+        configure_rds_proxy_copy()
         resolve_ssm_references()
         log("Installing Serverless Framework dependencies (npm ci)")
         run(["npm", "ci"], cwd=APP_COPY)
@@ -1635,6 +1770,7 @@ def run_harness(keep: bool = True) -> None:
                 raise HarnessError(f"Could not parse Function URL host: {url}")
             log(f"Redeploying {stage} with ALLOWED_HOSTS={host}")
             sls(stage, "deploy", allowed_host=host)
+            start_browser_proxy(stage, host)
             invoke_command(stage, "migrate")
             if stage == "production":
                 invoke_command(stage, "collectstatic")
