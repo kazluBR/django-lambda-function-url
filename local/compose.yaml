@@ -12,7 +12,14 @@ services:
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
       AWS_DEFAULT_REGION: us-east-1
-      FLOCI_BASE_URL: http://127.0.0.1:4566
+      # Compose service name as advertised hostname: Floci then
+      # attaches Lambda containers to the Compose network and
+      # injects AWS_ENDPOINT_URL=http://floci:4566 into them, which
+      # is reachable from inside the function (127.0.0.1 would be
+      # the Lambda container itself). Host tools still use the
+      # published loopback port explicitly.
+      FLOCI_HOSTNAME: floci
+      FLOCI_BASE_URL: http://floci:4566
       FLOCI_DEFAULT_REGION: us-east-1
       # Path-style ECR URIs (localhost:4566/<account>/<region>/<repo>).
       # The default hostname style (*.dkr.ecr.<region>.localhost) does

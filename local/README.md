@@ -292,7 +292,7 @@ emulator setup.
 | Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless, redirected to the emulator by the harness-only plugin in the disposable copy, builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
 | The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, AWS-side request handling, and real path preservation (Floci strips the trailing slash from event paths, so the disposable copy restores it with a harness-only wrapper; that does not prove a real Function URL preserves paths, only that Django behaves once the path is intact) |
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container | SQLite-on-EFS locking under real parallel traffic, or production database performance |
-| Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 through the execution role | Real IAM policy enforcement, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
+| Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path) | Real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
 
 Treat a green harness run as strong local evidence that the template
@@ -331,6 +331,16 @@ sandbox account before relying on it.
   the disposable copy only`, tear down any previous run, and
   re-run. This is an emulator event quirk, not a template bug: a
   real Function URL preserves the slash.
+- **Admin upload re-renders the add form with an error** — the
+  failure line now extracts the Admin `errorlist`/`errornote` text
+  instead of page boilerplate. An S3 connection error there means
+  boto3 inside the Lambda container could not reach the emulator:
+  the harness sets `FLOCI_HOSTNAME=floci` in `local/compose.yaml`
+  (so Lambda containers join the Compose network) and pins
+  `AWS_ENDPOINT_URL`/`AWS_ENDPOINT_URL_S3` to `http://floci:4566`
+  with fake credentials and path-style addressing in the disposable
+  copy only. Update, tear down any previous run, and re-run; the
+  real `serverless.yml` never carries emulator endpoints.
 - **`Docker daemon is not reachable`** — start Docker Desktop and
   wait until it reports running, then re-run.
 - **Terraform or Node version errors** — the harness enforces

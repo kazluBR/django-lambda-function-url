@@ -422,6 +422,15 @@ def install_floci_entrypoint_copy() -> None:
     (APP_COPY / "floci_entrypoint.py").write_text(
         FLOCI_ENTRYPOINT_SOURCE, encoding="utf-8"
     )
+    # Copy-only boto3 config: path-style S3 addressing against the
+    # emulator endpoint, so uploads need no bucket-subdomain DNS.
+    (APP_COPY / "floci-aws-config").write_text(
+        "[default]\n"
+        "region = us-east-1\n"
+        "s3 =\n"
+        "    addressing_style = path\n",
+        encoding="utf-8",
+    )
     for name in DOCKERFILES:
         path = APP_COPY / name
         text = path.read_text(encoding="utf-8")
@@ -436,7 +445,8 @@ def install_floci_entrypoint_copy() -> None:
             copy_anchor,
             copy_anchor
             + "# Local Floci harness only: trailing-slash wrapper.\n"
-            + "COPY floci_entrypoint.py .\n",
+            + "COPY floci_entrypoint.py .\n"
+            + "COPY floci-aws-config .\n",
             1,
         )
         text = text.replace(REAL_HANDLER_CMD, FLOCI_HANDLER_CMD, 1)
@@ -510,6 +520,36 @@ def patch_serverless_copy() -> None:
         + "  - serverless-localstack # local Floci harness only; first on purpose\n",
         1,
     )
+    # S3 from inside the Lambda container: django-storages/boto3 in
+    # the function must reach the emulator, not real AWS and not the
+    # container's own loopback. Floci runs as the Compose service
+    # "floci" (FLOCI_HOSTNAME in local/compose.yaml), attaches Lambda
+    # containers to the Compose network, and injects its own
+    # AWS_ENDPOINT_URL; pin the same reachable endpoint, fake
+    # credentials, and metadata-off explicitly in the copy so the
+    # upload/collectstatic path does not depend on injection details
+    # of the pinned emulator version. AWS_CONFIG_FILE points at a
+    # copy-only boto3 config forcing path-style S3 addressing, so no
+    # bucket-subdomain DNS is needed. Real serverless.yml untouched.
+    region_anchor = "      REGION: ${self:provider.region}\n"
+    if text.count(region_anchor) != 2:
+        raise HarnessError(
+            "Could not find both ENVIRONMENT REGION anchors in "
+            "serverless.yml; refusing to guess where to inject the "
+            "emulator endpoint for the Lambda containers."
+        )
+    emulator_env = (
+        "      # Local Floci harness only: S3 from inside Lambda.\n"
+        "      AWS_ENDPOINT_URL: http://floci:4566\n"
+        "      AWS_ENDPOINT_URL_S3: http://floci:4566\n"
+        "      AWS_ACCESS_KEY_ID: test\n"
+        "      AWS_SECRET_ACCESS_KEY: test\n"
+        "      AWS_REGION: us-east-1\n"
+        "      AWS_DEFAULT_REGION: us-east-1\n"
+        "      AWS_EC2_METADATA_DISABLED: 'true'\n"
+        "      AWS_CONFIG_FILE: /var/task/floci-aws-config\n"
+    )
+    text = text.replace(region_anchor, region_anchor + emulator_env)
     # ALLOWED_HOSTS needs no patch: serverless.yml already reads
     # DJANGO_ALLOWED_HOST from the environment, so the harness
     # discovers the Function URL host after the first deploy and
@@ -685,6 +725,7 @@ def assert_serverless_copy_safe() -> None:
         "    host: http://127.0.0.1\n"
         "    edgePort: 4566\n"
         "    autostart: false\n",
+        "      AWS_ENDPOINT_URL_S3: http://floci:4566\n",
         "plugins:\n"
         "  - serverless-localstack # local Floci harness only; first on purpose\n",
     )
@@ -1209,6 +1250,33 @@ def csrf_token(html: str, context: str = "Admin page") -> str:
     )
 
 
+
+def admin_error_text(body: str, limit: int = 500) -> str:
+    """Diagnosable snippet from an Admin response body.
+
+    A rejected Admin form re-renders the whole page; the first 500
+    characters are <head> boilerplate and hide the actual error.
+    Extract the errornote/errorlist text (scrubbed) when present,
+    and fall back to a plain body snippet otherwise.
+    """
+    messages: list[str] = []
+    for block in re.findall(
+        r'<(?:p|ul|div)\b[^>]*class="[^"]*\berror(?:note|list)\b[^"]*"[^>]*>'
+        r"(.*?)</(?:p|ul|div)>",
+        body,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        items = re.findall(r"<li\b[^>]*>(.*?)</li>", block, flags=re.I|re.S)
+        for item in items or [block]:
+            text = html_lib.unescape(re.sub(r"<[^>]+>", " ", item))
+            text = " ".join(text.split())
+            if text and text not in messages:
+                messages.append(text)
+    if messages:
+        return safe_text("Admin errors: " + " | ".join(messages), limit)
+    return safe_text(body, limit)
+
+
 def check_stage(stage: str, url: str) -> None:
     log(f"Checking {stage} Function URL: {url}")
     client = FunctionUrlClient(url)
@@ -1219,7 +1287,7 @@ def check_stage(stage: str, url: str) -> None:
     if status != 200 or "Hello" not in body:
         raise HarnessError(
             f"{stage} hello view failed: HTTP {status}: "
-            f"{safe_text(body, 500)}"
+            f"{admin_error_text(body)}"
         )
     log(f"  hello view ok (HTTP {status})")
 
@@ -1234,7 +1302,7 @@ def check_stage(stage: str, url: str) -> None:
             f"{stage} Admin login page failed: HTTP {status} "
             f"final_path={client.final_path} "
             f"location={client.last_location or '-'}: "
-            f"{safe_text(body, 500)}"
+            f"{admin_error_text(body)}"
         )
     log(
         f"  reading {stage} superuser username/password from "
@@ -1277,7 +1345,7 @@ def check_stage(stage: str, url: str) -> None:
             f"{stage} Admin login failed: HTTP {status} "
             f"final_path={client.final_path} "
             f"location={client.last_location or '-'}: "
-            f"{safe_text(body, 500)}"
+            f"{admin_error_text(body)}"
         )
     log("  Admin login ok")
 
@@ -1292,7 +1360,7 @@ def check_stage(stage: str, url: str) -> None:
             f"{stage} Admin add page failed: HTTP {status} "
             f"final_path={client.final_path} "
             f"location={client.last_location or '-'}: "
-            f"{safe_text(body, 500)}"
+            f"{admin_error_text(body)}"
         )
     boundary = "----floci-harness-boundary"
     parts = [
@@ -1330,7 +1398,7 @@ def check_stage(stage: str, url: str) -> None:
             f"{stage} Admin image upload failed: HTTP {status} "
             f"final_path={client.final_path} "
             f"location={client.last_location or '-'}: "
-            f"{safe_text(body, 500)}"
+            f"{admin_error_text(body)}"
         )
     log("  Admin image upload accepted")
 
