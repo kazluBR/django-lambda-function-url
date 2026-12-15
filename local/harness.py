@@ -45,6 +45,14 @@ WORK = LOCAL_DIR / ".work"
 APP_COPY = WORK / "app"
 STATE_FILE = WORK / "state.json"
 LOG_FILE = WORK / "harness.log"
+SSM_METADATA_FILE = WORK / "ssm-resolution.json"
+SSM_REFERENCE_RE = re.compile(r"\$\{ssm:(/[A-Za-z0-9_.\-/]+)\}")
+SSM_ANY_REFERENCE_RE = re.compile(r"\$\{ssm:([^}]+)\}")
+
+# Values pre-resolved from emulated SSM for Serverless child processes.
+# They live only in memory and in those children's environment: never in
+# the disposable serverless.yml, the harness log, or the repository.
+RESOLVED_SSM_ENV: dict[str, str] = {}
 
 # 1x1 transparent PNG used for the Admin upload check.
 PNG_1X1 = base64.b64decode(
@@ -88,7 +96,8 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("AWS_") and key not in {"TF_VAR_aws_profile"}
+        if not key.startswith(("AWS_", "FLOCI_SSM_"))
+        and key not in {"TF_VAR_aws_profile"}
     }
     env.update(
         {
@@ -119,6 +128,7 @@ def run(
     extra_env: dict[str, str] | None = None,
     check: bool = True,
     capture: bool = False,
+    sensitive: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     log("$ " + " ".join(command))
     executable = shutil.which(command[0]) or command[0]
@@ -141,15 +151,18 @@ def run(
         assert process.stdout is not None
         for line in process.stdout:
             collected.append(line)
-            handle.write(line)
             if not capture:
+                # Captured output is deliberately not copied to the log:
+                # SSM lookups return decrypted values, and the log is the
+                # artifact users paste into bug reports.
+                handle.write(line)
                 print(line, end="", flush=True)
     result = subprocess.CompletedProcess(
         command, process.wait(), stdout="".join(collected)
     )
     if check and result.returncode != 0:
         detail = ""
-        if capture and result.stdout:
+        if capture and result.stdout and not sensitive:
             detail = "\n" + "\n".join(result.stdout.splitlines()[-30:])
         raise HarnessError(
             f"Command failed ({result.returncode}): {' '.join(command)}{detail}"
@@ -207,10 +220,11 @@ def port_in_use() -> bool:
         return sock.connect_ex(("127.0.0.1", 4566)) == 0
 
 
-def aws_json(*args: str) -> dict:
+def aws_json(*args: str, sensitive: bool = False) -> dict:
     result = run(
         ["aws", "--endpoint-url", ENDPOINT, "--region", REGION, *args],
         capture=True,
+        sensitive=sensitive,
     )
     return json.loads(result.stdout or "{}")
 
@@ -265,6 +279,9 @@ def prepare_copies() -> None:
     if APP_COPY.exists():
         shutil.rmtree(APP_COPY)
     shutil.copytree(ROOT, APP_COPY, ignore=IGNORE)
+    if SSM_METADATA_FILE.exists():
+        SSM_METADATA_FILE.unlink()
+    RESOLVED_SSM_ENV.clear()
     patch_serverless_copy()
     for stage in STAGES:
         prepare_terraform_copy(stage)
@@ -273,8 +290,10 @@ def prepare_copies() -> None:
 def patch_serverless_copy() -> None:
     """Add the explicit emulator endpoint to the disposable copy.
 
-    Serverless Framework v3 ignores AWS_ENDPOINT_URL when resolving
-    ${ssm:...} variables, so provider.endpoint must be explicit.
+    provider.endpoint redirects Serverless Framework's deploy calls to
+    Floci, but it does not redirect the ${ssm:...} variable resolver in
+    Serverless Framework v3. Those references are therefore removed
+    from the copy by resolve_ssm_references() before any sls command.
     The real serverless.yml is never modified.
     """
     path = APP_COPY / "serverless.yml"
@@ -295,6 +314,174 @@ def patch_serverless_copy() -> None:
     # redeploys with it, mirroring the documented two-step flow.
     path.write_text(text, encoding="utf-8")
 
+
+
+def ssm_parameter(name: str) -> dict:
+    """Read one parameter from emulated SSM through the loopback CLI."""
+    data = aws_json(
+        "ssm", "get-parameter", "--name", name,
+        "--with-decryption", "--output", "json",
+        sensitive=True,
+    )
+    parameter = data.get("Parameter") or {}
+    if parameter.get("Name") != name or "Value" not in parameter:
+        raise HarnessError(f"Unexpected SSM response for parameter {name}.")
+    return parameter
+
+
+def ssm_env_name(name: str, index: int | None = None) -> str:
+    base = re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
+    suffix = "" if index is None else f"_{index}"
+    return f"FLOCI_SSM_{base}{suffix}"
+
+
+def fetch_ssm_env(
+    names: list[str], expected: list[dict] | None = None
+) -> tuple[dict[str, str], list[dict]]:
+    """Fetch SSM values from Floci and map them to child-env names.
+
+    The returned metadata contains only parameter names, types and
+    StringList item counts. Values are returned separately and must
+    never be logged or written to disk by the caller.
+    """
+    expected_by_name = {item["name"]: item for item in expected or []}
+    env: dict[str, str] = {}
+    metadata: list[dict] = []
+    for name in names:
+        if not name.startswith("/") or any(c in name for c in " \t~"):
+            raise HarnessError(
+                f"Unsupported SSM reference in serverless.yml: {name!r}. "
+                "The harness only pre-resolves plain ${ssm:/path} references."
+            )
+        parameter = ssm_parameter(name)
+        parameter_type = parameter.get("Type", "")
+        value = str(parameter["Value"])
+        if parameter_type == "StringList":
+            values = [item for item in value.split(",") if item]
+            if not values:
+                raise HarnessError(f"SSM StringList {name} is empty.")
+            for index, item in enumerate(values):
+                env[ssm_env_name(name, index)] = item
+            count = len(values)
+        elif parameter_type in {"String", "SecureString"}:
+            env[ssm_env_name(name)] = value
+            count = 1
+        else:
+            raise HarnessError(
+                f"Unsupported SSM type {parameter_type!r} for {name}."
+            )
+        item_metadata = {"name": name, "type": parameter_type, "count": count}
+        if name in expected_by_name and expected_by_name[name] != item_metadata:
+            raise HarnessError(
+                f"SSM parameter {name} changed shape since deploy; "
+                "refusing to guess how to tear down."
+            )
+        metadata.append(item_metadata)
+    return env, metadata
+
+
+def resolve_ssm_references() -> None:
+    """Remove every ${ssm:...} reference from the disposable copy.
+
+    Serverless Framework v3 resolves ${ssm:...} with an SSM client that
+    ignores both AWS_ENDPOINT_URL and provider.endpoint, so leaving a
+    reference in the copy would send fake credentials to real AWS.
+    Instead, the harness reads the parameters itself through the AWS
+    CLI pinned to the loopback endpoint, rewrites the copy to read
+    ${env:FLOCI_SSM_...} placeholders, and passes the values only in
+    the Serverless child process environment. StringList parameters
+    become YAML lists of placeholders, preserving subnetIds as a list.
+    """
+    path = APP_COPY / "serverless.yml"
+    if not path.exists():
+        raise HarnessError("Disposable serverless.yml copy is missing.")
+    text = path.read_text(encoding="utf-8")
+    unsupported = [
+        name
+        for name in SSM_ANY_REFERENCE_RE.findall(text)
+        if name != "..." and not SSM_REFERENCE_RE.fullmatch(f"${{ssm:{name}}}")
+    ]
+    if unsupported:
+        raise HarnessError(
+            f"Unsupported SSM references in serverless.yml: {unsupported}. "
+            "The harness only pre-resolves plain ${ssm:/path} references."
+        )
+    names = list(dict.fromkeys(SSM_REFERENCE_RE.findall(text)))
+    if not names:
+        ensure_ssm_env()
+        return
+    log(
+        f"Pre-resolving {len(names)} SSM parameters from Floci "
+        "for the Serverless copy (values stay out of the log)"
+    )
+    env, metadata = fetch_ssm_env(names)
+    metadata_by_name = {item["name"]: item for item in metadata}
+    for name in names:
+        item = metadata_by_name[name]
+        if item["type"] == "StringList":
+            replacement = "[" + ", ".join(
+                f'"${{env:{ssm_env_name(name, index)}}}"'
+                for index in range(item["count"])
+            ) + "]"
+        else:
+            replacement = f"${{env:{ssm_env_name(name)}}}"
+        text = text.replace(f"${{ssm:{name}}}", replacement)
+    # The template comment mentions ${ssm:...} literally; reword it in
+    # the copy so the strict guard below can reject any SSM syntax.
+    text = text.replace("${ssm:...}", "SSM")
+    if SSM_ANY_REFERENCE_RE.search(text):
+        raise HarnessError("SSM reference remained in disposable serverless.yml.")
+    path.write_text(text, encoding="utf-8")
+    WORK.mkdir(parents=True, exist_ok=True)
+    SSM_METADATA_FILE.write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
+    )
+    RESOLVED_SSM_ENV.clear()
+    RESOLVED_SSM_ENV.update(env)
+    log("  disposable serverless.yml now contains no SSM variable references")
+
+
+def ensure_ssm_env() -> None:
+    """Make pre-resolved SSM values available for an sls command.
+
+    In the same process they are already in memory. In a separate
+    --teardown process they are fetched again from Floci using the
+    value-free metadata saved at deploy time. A copy that still has
+    ${ssm:...} references (for example from an interrupted older run)
+    is resolved here, before Serverless can see it.
+    """
+    if RESOLVED_SSM_ENV:
+        return
+    path = APP_COPY / "serverless.yml"
+    if not path.exists():
+        raise HarnessError(
+            "Disposable serverless.yml copy is missing; cannot run Serverless."
+        )
+    if SSM_REFERENCE_RE.search(path.read_text(encoding="utf-8")):
+        resolve_ssm_references()
+        return
+    if not SSM_METADATA_FILE.exists():
+        raise HarnessError(
+            "SSM resolution metadata is missing; refusing to run Serverless "
+            "without the pre-resolved emulator values."
+        )
+    metadata = json.loads(SSM_METADATA_FILE.read_text(encoding="utf-8"))
+    names = [item["name"] for item in metadata]
+    log(f"Re-reading {len(names)} SSM parameters from Floci for teardown")
+    env, _ = fetch_ssm_env(names, expected=metadata)
+    RESOLVED_SSM_ENV.update(env)
+
+
+def assert_serverless_copy_safe() -> None:
+    path = APP_COPY / "serverless.yml"
+    text = path.read_text(encoding="utf-8")
+    if f"endpoint: {ENDPOINT}" not in text:
+        raise HarnessError("Disposable serverless.yml lost its loopback endpoint.")
+    if SSM_ANY_REFERENCE_RE.search(text):
+        raise HarnessError(
+            "Refusing to run Serverless: ${ssm:...} references remain in "
+            "the disposable copy and would bypass the emulator endpoint."
+        )
 
 PROVIDER_OVERRIDE = """\
 # Generated by local/harness.py inside a disposable copy. Never commit
@@ -351,9 +538,11 @@ def prepare_terraform_copy(stage: str) -> Path:
 
 
 def terraform(stage: str, *args: str) -> None:
+    plugin_cache = WORK / "tf-plugin-cache"
+    plugin_cache.mkdir(parents=True, exist_ok=True)
     run(
         ["terraform", f"-chdir={WORK / 'terraform' / stage}", *args],
-        extra_env={"TF_PLUGIN_CACHE_DIR": str(WORK / "tf-plugin-cache")},
+        extra_env={"TF_PLUGIN_CACHE_DIR": str(plugin_cache)},
     )
 
 
@@ -362,13 +551,19 @@ def function_name(stage: str) -> str:
 
 
 def sls(stage: str, *args: str, allowed_host: str = "placeholder.invalid") -> None:
+    ensure_ssm_env()
+    assert_serverless_copy_safe()
+    extra_env = dict(RESOLVED_SSM_ENV)
+    extra_env.update(
+        {
+            "DJANGO_ALLOWED_HOST": allowed_host,
+            "DJANGO_SUPERUSER_EMAIL": "local-harness@example.invalid",
+        }
+    )
     run(
         ["npx", "sls", *args, "--stage", stage],
         cwd=APP_COPY,
-        extra_env={
-            "DJANGO_ALLOWED_HOST": allowed_host,
-            "DJANGO_SUPERUSER_EMAIL": "local-harness@example.invalid",
-        },
+        extra_env=extra_env,
     )
 
 
@@ -413,11 +608,7 @@ def invoke_command(stage: str, command: str) -> dict:
 
 
 def ssm_value(name: str) -> str:
-    data = aws_json(
-        "ssm", "get-parameter", "--name", name,
-        "--with-decryption", "--output", "json",
-    )
-    return data["Parameter"]["Value"]
+    return str(ssm_parameter(name)["Value"])
 
 
 class FunctionUrlClient:
@@ -556,7 +747,18 @@ def check_stage(stage: str, url: str) -> None:
 def teardown(state: dict) -> None:
     log("Tearing down (Serverless remove, Terraform destroy, Floci down)")
     failures: list[str] = []
-    for stage in reversed(state.get("deployed", [])):
+    deployed = list(state.get("deployed", []))
+    if deployed:
+        try:
+            # Fetch values while emulated SSM still exists. If this
+            # fails, do not invoke Serverless at all: a copy with SSM
+            # references must never reach its variable resolver.
+            ensure_ssm_env()
+            assert_serverless_copy_safe()
+        except HarnessError as error:
+            failures.append(str(error))
+            deployed = []
+    for stage in reversed(deployed):
         try:
             sls(stage, "remove")
         except HarnessError as error:
@@ -572,6 +774,17 @@ def teardown(state: dict) -> None:
     save_state({"applied": [], "deployed": []})
     if failures:
         raise HarnessError("Teardown incomplete: " + "; ".join(failures))
+    # Generated Serverless artifacts and Terraform state can contain
+    # the emulator secrets. They are only needed to retry a failed
+    # teardown, so remove them once teardown has succeeded. The log
+    # stays clean: captured SSM output is never written to it.
+    shutil.rmtree(APP_COPY / ".serverless", ignore_errors=True)
+    if SSM_METADATA_FILE.exists():
+        SSM_METADATA_FILE.unlink()
+    for stage in STAGES:
+        for state_path in (WORK / "terraform" / stage).glob("terraform.tfstate*"):
+            state_path.unlink()
+    RESOLVED_SSM_ENV.clear()
     log("Teardown complete. Log kept at local/.work/harness.log")
 
 
@@ -601,18 +814,21 @@ def run_harness(keep: bool) -> None:
         prepare_copies()
         for stage in STAGES:
             log(f"Terraform apply ({stage}) against Floci")
-            terraform(stage, "init")
-            terraform(stage, "apply", "-auto-approve")
+            # Record intent first so a partial apply is still torn down.
             state["applied"].append(stage)
             save_state(state)
+            terraform(stage, "init")
+            terraform(stage, "apply", "-auto-approve")
+        resolve_ssm_references()
         log("Installing Serverless Framework dependencies (npm ci)")
         run(["npm", "ci"], cwd=APP_COPY)
         for stage in STAGES:
             log(f"Deploying {stage} container function (first pass)")
-            sls(stage, "deploy")
             if stage not in state["deployed"]:
+                # Record intent first so a partial deploy is removed.
                 state["deployed"].append(stage)
                 save_state(state)
+            sls(stage, "deploy")
             url = function_url(stage)
             host = urllib.parse.urlparse(url).hostname or ""
             if not host:

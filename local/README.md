@@ -14,16 +14,20 @@ One run:
 2. applies the staging and production Terraform environments against
    the emulator, from disposable copies under `local/.work` with
    local state and endpoint overrides;
-3. deploys both container functions with Serverless Framework
-   (explicit emulator endpoint in the disposable copy, because
-   Serverless v3 ignores `AWS_ENDPOINT_URL` when resolving
-   `${ssm:...}` variables), including the two-step `ALLOWED_HOSTS`
-   redeploy with the discovered Function URL host;
-4. runs `migrate` (plus `collectstatic` in production) and
+3. pre-resolves every `${ssm:...}` parameter itself through the AWS
+   CLI pinned to the loopback endpoint, rewrites only the disposable
+   copy to `${env:FLOCI_SSM_...}` placeholders (StringList parameters
+   such as `subnetIds` become YAML lists of placeholders), and passes
+   the values only in the Serverless child process environment;
+4. deploys both container functions with Serverless Framework
+   (explicit emulator endpoint in the disposable copy for the deploy
+   calls), including the two-step `ALLOWED_HOSTS` redeploy with the
+   discovered Function URL host;
+5. runs `migrate` (plus `collectstatic` in production) and
    `createsuperuser` through direct Lambda invocation;
-5. calls each Function URL: hello view, Admin login, and an image
+6. calls each Function URL: hello view, Admin login, and an image
    upload through the Admin, verified afterwards in emulated S3;
-6. tears everything down (`sls remove`, `terraform destroy`,
+7. tears everything down (`sls remove`, `terraform destroy`,
    `docker compose down -v`). The run log stays at
    `local/.work/harness.log`.
 
@@ -91,7 +95,24 @@ prints the failing command; the full log is in
 - Terraform runs from disposable copies with local state; the real
   S3 backend in `infra/*/backend.tf` is deleted from the copy and
   never touched. The real `serverless.yml` is never edited either;
-  the explicit endpoint is added only to the copy.
+  the explicit endpoint and the `${env:FLOCI_SSM_...}` placeholders
+  exist only in the copy.
+- Serverless Framework v3 resolves `${ssm:...}` variables with an SSM
+  client that ignores both `AWS_ENDPOINT_URL` and `provider.endpoint`.
+  An earlier harness version left those references in the copy, so the
+  resolver sent the fake `test`/`test` credentials to real AWS, which
+  rejected them (`The security token included in the request is
+  invalid`) and changed nothing, but broke the loopback-only promise.
+  The harness now removes every `${ssm:...}` reference from the copy
+  before invoking Serverless and refuses to run `sls` if any remain.
+  Parameter values travel only in the Serverless child environment;
+  the metadata saved under `local/.work` contains names, types and
+  StringList counts, never values, and captured SSM output is not
+  written to `harness.log`.
+- While a run is up (including `-Keep`), treat `local/.work` as
+  sensitive: generated Serverless artifacts and Terraform state there
+  can contain the emulator secrets. A successful teardown removes
+  those artifacts and state files; the log stays.
 
 One deliberate emulator workaround lives in the disposable copy: if
 a `parameter_group_name` ever appears in the production Terraform,
@@ -111,7 +132,7 @@ emulator setup.
 | Proves (against the emulator) | Does not prove |
 | --- | --- |
 | Both Terraform environments apply end to end, including VPC, security groups, EFS access point, RDS PostgreSQL 17, S3, IAM roles, SSM parameters, and CloudFront resources as API objects | Real AWS networking behavior: VPC routing, security group enforcement, EFS over NFS, or RDS managed behavior, backups, and failover |
-| Serverless Framework resolves SSM parameters, builds and pushes both container images to emulated ECR, and deploys both functions with Function URLs | Real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
+| Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
 | The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, and AWS-side request handling |
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container | SQLite-on-EFS locking under real parallel traffic, or production database performance |
 | Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 through the execution role | Real IAM policy enforcement, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
@@ -141,6 +162,14 @@ sandbox account before relying on it.
   with `-Keep`/`--keep` to inspect Floci state
   (`docker compose -f local/compose.yaml logs`) before tearing
   down.
+- **`The security token included in the request is invalid` during
+  deploy** — an old harness version let Serverless resolve
+  `${ssm:...}` itself, outside the emulator endpoint. Update to a
+  harness version that logs `Pre-resolving ... SSM parameters from
+  Floci` and `disposable serverless.yml now contains no SSM variable
+  references` before `npm ci`, tear down any previous run, and
+  re-run. The fake credentials are rejected by real AWS, so this
+  error does not mean anything was changed there.
 - **Emulator quirks** — Floci is pinned to `2.6.0` because Lambda,
   RDS, ECR, and Function URL behavior is version-sensitive. If a
   failure looks like an emulator limitation rather than a template

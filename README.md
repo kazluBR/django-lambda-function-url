@@ -740,12 +740,18 @@ macOS / Linux:
 The harness only ever talks to `http://127.0.0.1:4566` with fake
 `test`/`test` credentials, works on disposable copies under
 `local/.work`, and aborts before any call if an inherited AWS
-endpoint variable points anywhere else, so it cannot reach a real
-AWS account. A green run proves the template wiring is coherent end
-to end against the emulator; it does not prove real VPC/EFS/RDS
-behavior, IAM enforcement, CloudFront delivery, or the public
-Function URL. See [local/README.md](local/README.md) for the full
-proves / does-not-prove table, safety notes, and troubleshooting.
+endpoint variable points anywhere else. Because Serverless Framework
+v3 does not redirect its `${ssm:...}` variable resolver to a custom
+endpoint, the harness reads those parameters from the emulator
+itself and removes every `${ssm:...}` reference from the disposable
+copy before invoking Serverless, passing values only through the
+child process environment; the real `serverless.yml` keeps its SSM
+references for real deploys. A green run proves the template wiring
+is coherent end to end against the emulator; it does not prove
+Serverless Framework's own SSM resolver, real VPC/EFS/RDS behavior,
+IAM enforcement, CloudFront delivery, or the public Function URL.
+See [local/README.md](local/README.md) for the full proves /
+does-not-prove table, safety notes, and troubleshooting.
 
 ## License
 
