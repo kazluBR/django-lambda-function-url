@@ -14,6 +14,11 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       FLOCI_BASE_URL: http://127.0.0.1:4566
       FLOCI_DEFAULT_REGION: us-east-1
+      # Path-style ECR URIs (localhost:4566/<account>/<region>/<repo>).
+      # The default hostname style (*.dkr.ecr.<region>.localhost) does
+      # not resolve on Windows Docker Desktop, so docker push fails
+      # with "no such host" before it can reach the emulator.
+      FLOCI_SERVICES_ECR_URI_STYLE: path
     ports:
       # Loopback only: the emulator is never exposed to the network.
       - "127.0.0.1:4566:4566"

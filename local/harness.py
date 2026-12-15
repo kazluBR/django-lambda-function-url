@@ -12,8 +12,10 @@ This script is deliberately isolated from the real deploy path:
 One run starts Floci, applies both Terraform environments against the
 emulator, deploys both container functions with Serverless Framework,
 exercises the Function URLs (hello view, Admin login, image upload to
-emulated S3), and tears everything down again. See local/README.md
-for what this proves and what it does not prove.
+emulated S3), and leaves everything running for manual testing by
+default. Pass --no-keep to tear everything down at the end, or
+--teardown later to clean up a kept run. See local/README.md for
+what this proves and what it does not prove.
 """
 
 from __future__ import annotations
@@ -696,14 +698,20 @@ def verify_serverless_redirect(stage: str, allowed_host: str) -> None:
     log(f"  Serverless redirect preflight ok for {stage} (Floci loopback)")
 
 
-def sls(stage: str, *args: str, allowed_host: str = "placeholder.invalid") -> None:
+def sls(
+    stage: str,
+    *args: str,
+    allowed_host: str = "placeholder.invalid",
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     ensure_ssm_env()
     assert_serverless_copy_safe()
     verify_serverless_redirect(stage, allowed_host)
-    run(
+    return run(
         ["npx", "sls", *args, "--stage", stage],
         cwd=APP_COPY,
         extra_env=serverless_env(allowed_host),
+        check=check,
     )
 
 def function_url(stage: str) -> str:
@@ -883,6 +891,102 @@ def check_stage(stage: str, url: str) -> None:
     log(f"  upload verified in emulated S3: {keys}")
 
 
+def print_access_summary(urls: dict[str, str]) -> None:
+    """Print manual-test access details without printing any secret."""
+    if not urls:
+        return
+    log("Manual access (emulator only, fake test/test credentials):")
+    for stage in STAGES:
+        url = urls.get(stage)
+        if not url:
+            continue
+        host = urllib.parse.urlparse(url).hostname or ""
+        try:
+            username = ssm_value(f"/{stage}/django/superuser-username")
+        except Exception:
+            username = "site-owner (check SSM if changed)"
+        log(f"  {stage} hello: {url}")
+        log(f"  {stage} Admin: {url.rstrip('/')}/admin/")
+        log(f"  {stage} Admin username: {username}")
+        log(
+            f"  {stage} Admin password: read SSM "
+            f"/{stage}/django/superuser-password from Floci "
+            "(see local/README.md; not printed here)"
+        )
+        log(
+            f"  {stage} curl hello: curl.exe -i "
+            f'-H "Host: {host}:4566" -H "X-Forwarded-Proto: https" '
+            "http://127.0.0.1:4566/"
+        )
+    log("  Browser note: the emulated Function URL hostname may not")
+    log("  resolve or terminate TLS locally; use the curl/PowerShell")
+    log("  examples in local/README.md for manual checks.")
+    log("  Tear down when done: .\\local\\run.ps1 -Teardown")
+    log("  (macOS/Linux: ./local/run.sh --teardown)")
+
+
+def cleanup_compose_network() -> list[str]:
+    """Remove the harness Compose network, including Floci sidecars.
+
+    Floci starts Lambda/RDS/ECR sidecar containers through the Docker
+    socket. They can stay attached to the Compose network after the
+    Floci container itself is removed, which makes Compose report
+    "Resource is still in use" while still exiting successfully.
+    Only containers whose names identify them as Floci-managed are
+    removed automatically; anything else is reported, never deleted.
+    """
+    failures: list[str] = []
+    network = "django-lambda-floci_default"
+    for attempt in range(3):
+        result = compose("down", "-v", "--remove-orphans", check=False)
+        inspect = run(
+            [
+                "docker", "network", "inspect", network,
+                "--format",
+                "{{range .Containers}}{{.Name}} {{end}}",
+            ],
+            capture=True,
+            check=False,
+        )
+        if inspect.returncode != 0:
+            return failures
+        attached = (inspect.stdout or "").split()
+        if not attached:
+            remove = run(
+                ["docker", "network", "rm", network],
+                capture=True,
+                check=False,
+            )
+            if remove.returncode == 0:
+                return failures
+        removable = [
+            name for name in attached
+            if name.startswith(("floci-", "floci_"))
+            or name == "django-lambda-floci-floci-1"
+        ]
+        unknown = [name for name in attached if name not in removable]
+        if unknown:
+            failures.append(
+                "Compose network still has non-Floci containers "
+                f"attached ({', '.join(unknown)}); remove them "
+                f"manually, then run: docker network rm {network}"
+            )
+            return failures
+        if removable:
+            log(
+                "Removing Floci sidecar containers still attached to "
+                f"the harness network: {', '.join(removable)}"
+            )
+            run(["docker", "rm", "-f", *removable], check=False)
+        if attempt < 2:
+            time.sleep(2)
+    failures.append(
+        f"docker compose down left network {network} behind; "
+        f"inspect it with: docker network inspect {network}"
+    )
+    return failures
+
+
 def teardown(state: dict) -> None:
     log("Tearing down (Serverless remove, Terraform destroy, Floci down)")
     failures: list[str] = []
@@ -899,7 +1003,20 @@ def teardown(state: dict) -> None:
             deployed = []
     for stage in reversed(deployed):
         try:
-            sls(stage, "remove")
+            result = sls(stage, "remove", check=False)
+            if result.returncode != 0:
+                output = result.stdout or ""
+                missing = f"Stack with id django-lambda-{stage} does not exist"
+                if missing in output:
+                    log(
+                        f"  {stage} Serverless stack already absent; "
+                        "treating remove as done"
+                    )
+                else:
+                    failures.append(
+                        f"sls remove --stage {stage} failed "
+                        f"({result.returncode})"
+                    )
         except HarnessError as error:
             failures.append(str(error))
     for stage in reversed(state.get("applied", [])):
@@ -907,9 +1024,7 @@ def teardown(state: dict) -> None:
             terraform(stage, "destroy", "-auto-approve")
         except HarnessError as error:
             failures.append(str(error))
-    result = compose("down", "-v", "--remove-orphans", check=False)
-    if result.returncode != 0:
-        failures.append("docker compose down failed")
+    failures.extend(cleanup_compose_network())
     save_state({"applied": [], "deployed": []})
     if failures:
         raise HarnessError("Teardown incomplete: " + "; ".join(failures))
@@ -927,7 +1042,7 @@ def teardown(state: dict) -> None:
     log("Teardown complete. Log kept at local/.work/harness.log")
 
 
-def run_harness(keep: bool) -> None:
+def run_harness(keep: bool = True) -> None:
     guard_environment()
     check_prerequisites()
     state = load_state()
@@ -945,6 +1060,7 @@ def run_harness(keep: bool) -> None:
     if LOG_FILE.exists():
         LOG_FILE.unlink()
     log(f"Starting Floci {FLOCI_IMAGE} on {ENDPOINT} (loopback only)")
+    urls: dict[str, str] = {}
     state = {"applied": [], "deployed": []}
     save_state(state)
     try:
@@ -970,6 +1086,7 @@ def run_harness(keep: bool) -> None:
                 save_state(state)
             sls(stage, "deploy")
             url = function_url(stage)
+            urls[stage] = url
             host = urllib.parse.urlparse(url).hostname or ""
             if not host:
                 raise HarnessError(f"Could not parse Function URL host: {url}")
@@ -983,7 +1100,9 @@ def run_harness(keep: bool) -> None:
         log("All harness checks passed for staging and production.")
     except BaseException:
         if keep:
-            log("Run failed; --keep set, leaving Floci up for inspection.")
+            log("Run failed; leaving Floci and both environments up")
+            log("for inspection (keep is the default).")
+            print_access_summary(urls)
             log("Tear down later with the --teardown option.")
         else:
             try:
@@ -992,8 +1111,9 @@ def run_harness(keep: bool) -> None:
                 log(f"WARNING: {teardown_error}")
         raise
     if keep:
-        log("--keep set: Floci left running for inspection.")
-        log("Tear down later with the --teardown option.")
+        log("Keep is the default: staging and production stay running")
+        log("in Floci for manual testing.")
+        print_access_summary(urls)
     else:
         teardown(state)
 
@@ -1002,13 +1122,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--keep",
+        dest="keep",
         action="store_true",
-        help="leave Floci running after the run for inspection",
+        default=True,
+        help="leave Floci running after the run (default)",
+    )
+    parser.add_argument(
+        "--no-keep",
+        dest="keep",
+        action="store_false",
+        help="tear everything down at the end, including on failure",
     )
     parser.add_argument(
         "--teardown",
         action="store_true",
-        help="tear down a previous --keep run and exit",
+        help="tear down a previous kept run and exit",
     )
     args = parser.parse_args()
     try:

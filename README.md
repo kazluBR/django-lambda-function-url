@@ -719,7 +719,10 @@ runs the whole template against the Floci AWS emulator on your
 machine: it applies both Terraform environments, deploys both
 container functions with Serverless Framework, exercises the Function
 URLs (hello view, Admin login, image upload verified in emulated
-S3), and tears everything down. It is not part of the deploy path,
+S3), and leaves both environments running for manual testing by
+default (pass `-NoKeep` / `--no-keep` for teardown at the end, and
+`-Teardown` / `--teardown` to clean up a kept run before
+re-running). It is not part of the deploy path,
 not a required CI job, and deleting `local/` removes it completely.
 It needs a working Docker daemon (Lambda and RDS run as real
 containers), Terraform `>= 1.11.0, < 2.0.0`, Node 22 LTS, Python
@@ -753,7 +756,9 @@ is coherent end to end against the emulator; it does not prove
 Serverless Framework's own SSM resolver, real VPC/EFS/RDS behavior,
 IAM enforcement, CloudFront delivery, or the public Function URL.
 See [local/README.md](local/README.md) for the full proves /
-does-not-prove table, safety notes, and troubleshooting.
+does-not-prove table, safety notes, manual-testing examples for
+both environments (Function URLs, Admin credentials from emulated
+SSM, AWS CLI and Docker inspection), and troubleshooting.
 
 ## License
 

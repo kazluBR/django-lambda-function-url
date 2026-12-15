@@ -32,9 +32,20 @@ One run:
    `createsuperuser` through direct Lambda invocation;
 7. calls each Function URL: hello view, Admin login, and an image
    upload through the Admin, verified afterwards in emulated S3;
-8. tears everything down (`sls remove`, `terraform destroy`,
-   `docker compose down -v`). The run log stays at
-   `local/.work/harness.log`.
+8. leaves Floci, staging, and production running for manual testing
+   (keep is the default, including after a failure), prints an
+   access summary for both environments, and waits for an explicit
+   teardown. Pass `-NoKeep` / `--no-keep` to tear everything down
+   (`sls remove`, `terraform destroy`, `docker compose down -v`) at
+   the end instead. The run log stays at `local/.work/harness.log`.
+
+Floci is configured with path-style ECR URIs
+(`FLOCI_SERVICES_ECR_URI_STYLE=path`, so image references look like
+`localhost:4566/<account>/<region>/<repo>`). The default hostname
+style (`*.dkr.ecr.<region>.localhost`) does not resolve on Windows
+Docker Desktop, which made `docker push` fail with `no such host`
+before reaching the emulator. No insecure-registry configuration or
+hosts-file entry is needed.
 
 ## Prerequisites
 
@@ -66,23 +77,123 @@ macOS / Linux:
 ./local/run.sh
 ```
 
+Keep is the default: a plain run leaves both environments up for
+manual testing, and a failed run also stays up for inspection.
 Useful variants:
 
 ```powershell
-.\local\run.ps1 -Keep      # leave Floci running for inspection
-.\local\run.ps1 -Teardown  # tear down a previous -Keep run
+.\local\run.ps1            # run and keep both environments up
+.\local\run.ps1 -NoKeep    # run, then tear everything down
+.\local\run.ps1 -Teardown  # tear down a previous kept run
 ```
 
 ```bash
-./local/run.sh --keep
-./local/run.sh --teardown
+./local/run.sh              # run and keep both environments up
+./local/run.sh --no-keep    # run, then tear everything down
+./local/run.sh --teardown   # tear down a previous kept run
 ```
 
 A successful run ends with `All harness checks passed for staging
-and production.` followed by the teardown lines. If a stage fails,
-the harness still tears down (unless `-Keep`/`--keep` was given) and
-prints the failing command; the full log is in
-`local/.work/harness.log`.
+and production.` followed by a manual-access summary (hello and
+Admin URLs, Admin username, and where the password lives; the
+password itself is never printed). Before re-running, tear the kept
+run down first with `-Teardown` / `--teardown`; the harness refuses
+to start over a previous run. If a stage fails, the failing command
+is printed and the full log is in `local/.work/harness.log`.
+
+## Manual testing while a run is kept
+
+Both environments live in the same Floci instance at
+`http://127.0.0.1:4566`, as separate functions, databases, buckets,
+and SSM parameters. The harness prints each environment's Function
+URL at the end of the run; you can also read them back at any time.
+
+The emulated Function URL hostname may not resolve in a browser,
+and there is no local TLS termination for it, so opening the URL
+directly in a browser is not the reliable path. Instead, call
+`127.0.0.1:4566` and send the Function URL host in the `Host`
+header plus `X-Forwarded-Proto: https` (simulating the HTTPS
+termination a real Function URL provides, which Django's secure
+cookies and CSRF checks expect). That is exactly what the harness
+itself does.
+
+PowerShell, from the repository root:
+
+```powershell
+# Fake credentials, emulator endpoint only. Never use real ones here.
+$env:AWS_ACCESS_KEY_ID = "test"
+$env:AWS_SECRET_ACCESS_KEY = "test"
+$env:AWS_DEFAULT_REGION = "us-east-1"
+$endpoint = "http://127.0.0.1:4566"
+
+# Function URLs for both environments
+foreach ($stage in "staging", "production") {
+    $url = aws --endpoint-url $endpoint lambda get-function-url-config `
+        --function-name "django-lambda-$stage-django" `
+        --query FunctionUrl --output text
+    "$stage hello: $url"
+    "$stage Admin: $($url.TrimEnd('/'))/admin/"
+}
+
+# Hello view through the emulated Function URL (staging example).
+# Replace the host with the one printed for the stage you want.
+$stagingUrl = aws --endpoint-url $endpoint lambda get-function-url-config `
+    --function-name "django-lambda-staging-django" `
+    --query FunctionUrl --output text
+$stagingHost = ([uri]$stagingUrl).Host
+curl.exe -i -H "Host: ${stagingHost}:4566" `
+    -H "X-Forwarded-Proto: https" http://127.0.0.1:4566/
+curl.exe -i -H "Host: ${stagingHost}:4566" `
+    -H "X-Forwarded-Proto: https" http://127.0.0.1:4566/admin/login/
+
+# Same with Invoke-WebRequest
+Invoke-WebRequest -Uri "http://127.0.0.1:4566/" -Headers @{
+    Host = "${stagingHost}:4566"
+    "X-Forwarded-Proto" = "https"
+}
+```
+
+Admin credentials: the username is printed in the access summary
+(default `site-owner`). Read the password from emulated SSM into a
+variable instead of printing it into scrollback or logs:
+
+```powershell
+$stage = "staging"  # or "production"
+$username = aws --endpoint-url $endpoint ssm get-parameter `
+    --name "/$stage/django/superuser-username" `
+    --query Parameter.Value --output text
+$password = aws --endpoint-url $endpoint ssm get-parameter `
+    --name "/$stage/django/superuser-password" --with-decryption `
+    --query Parameter.Value --output text
+# Optional: copy it for pasting, without echoing it
+Set-Clipboard $password
+```
+
+Inspecting the emulator with the AWS CLI (same fake credentials
+and endpoint as above):
+
+```powershell
+aws --endpoint-url $endpoint lambda list-functions `
+    --query "Functions[].FunctionName" --output table
+aws --endpoint-url $endpoint ssm get-parameters-by-path `
+    --path /staging --query "Parameters[].Name" --output table
+aws --endpoint-url $endpoint s3 ls
+```
+
+Containers and logs:
+
+```powershell
+docker ps
+docker compose -f local/compose.yaml logs -f
+docker ps --filter network=django-lambda-floci_default
+```
+
+When you are done, tear everything down, then re-run if needed:
+
+```powershell
+.\local\run.ps1 -Teardown
+.\local\run.ps1
+```
 
 ## Safety: it cannot talk to real AWS
 
@@ -122,7 +233,7 @@ prints the failing command; the full log is in
   `local/.work` contains names, types and StringList counts, never
   values, and captured SSM/`sls print` output is not written to
   `harness.log`.
-- While a run is up (including `-Keep`), treat `local/.work` as
+- While a run is up (including a kept run), treat `local/.work` as
   sensitive: generated Serverless artifacts and Terraform state there
   can contain the emulator secrets. A successful teardown removes
   those artifacts and state files; the log stays.
@@ -158,8 +269,17 @@ sandbox account before relying on it.
 ## Troubleshooting
 
 - **`127.0.0.1:4566 is already in use`** — another emulator or a
-  previous `-Keep` run is up. Run `.\local\run.ps1 -Teardown` (or
-  `./local/run.sh --teardown`), or stop the other process.
+  previous kept run is up (keep is the default). Run
+  `.\local\run.ps1 -Teardown` (or `./local/run.sh --teardown`)
+  before re-running, or stop the other process.
+- **`docker push ... lookup ...dkr.ecr...localhost: no such host`**
+  — an old harness version used Floci's default hostname-style ECR
+  URIs, which Windows Docker Desktop cannot resolve. The harness
+  now sets `FLOCI_SERVICES_ECR_URI_STYLE=path` in
+  `local/compose.yaml`, so image references use
+  `localhost:4566/<account>/<region>/<repo>`. Update, tear down any
+  previous run, and re-run; no insecure-registry or hosts-file
+  change is needed.
 - **`Docker daemon is not reachable`** — start Docker Desktop and
   wait until it reports running, then re-run.
 - **Terraform or Node version errors** — the harness enforces
@@ -171,10 +291,11 @@ sandbox account before relying on it.
   (including the test suite inside the build), Terraform provider
   downloads, and the production RDS container start.
 - **A stage fails mid-run** — read the failing command in the
-  console output and the tail of `local/.work/harness.log`. Re-run
-  with `-Keep`/`--keep` to inspect Floci state
-  (`docker compose -f local/compose.yaml logs`) before tearing
-  down.
+  console output and the tail of `local/.work/harness.log`. The run
+  stays up by default, so inspect Floci state
+  (`docker compose -f local/compose.yaml logs`, `docker ps`) and
+  the access summary before tearing down with
+  `-Teardown` / `--teardown`.
 - **`The security token included in the request is invalid` during
   deploy or remove, or an `unrecognized property 'endpoint'`
   warning** — an old harness version relied on the unsupported
