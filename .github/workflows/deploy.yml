@@ -1,0 +1,181 @@
+name: Deploy
+
+# Reference deploy pipeline. It is manual by default: merging or pushing
+# never deploys anything. Before the first manual run, read the
+# "CI/CD Configuration" section in README.md and complete the one-time
+# setup for the chosen environment:
+#   1. Create the Terraform state bucket (bootstrap, outside this
+#      workflow) with versioning, default encryption and a full public
+#      access block.
+#   2. Create the GitHub OIDC role in that AWS account
+#      (see infra/github-oidc/README.md).
+#   3. Create the GitHub environment (staging or production) and set
+#      its variables: AWS_ROLE_ARN, AWS_REGION, TF_STATE_BUCKET and,
+#      after the first deploy, DJANGO_ALLOWED_HOST.
+#
+# Remote state is mandatory for this pipeline. Without it, every run
+# starts from empty Terraform state and tries to recreate everything,
+# which can duplicate resources, collide names and leave orphaned cost.
+# The backend is S3 only, with the native lock file (use_lockfile).
+#
+# Terraform apply is a mandatory step of this workflow and always runs
+# before the image build and `sls deploy`, because Terraform creates the
+# environment and publishes the SSM parameters Serverless reads. There
+# is deliberately no input or variable to skip it. If you do not want
+# this workflow to execute anything, disable the whole workflow in the
+# GitHub Actions tab. Running Terraform and Serverless manually from
+# your machine remains the documented alternative in README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Environment to deploy (staging from the staging branch, production from master)
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+  # Push deploys are intentionally not enabled in the template. Only
+  # uncomment this after the state bucket, OIDC role and GitHub
+  # environments above are configured, and adjust the stage resolution
+  # and branch guard below for push events first.
+  # push:
+  #   branches:
+  #     - staging
+  #     - master
+
+permissions:
+  contents: read
+  id-token: write
+
+# One deploy per branch at a time. Never cancel a deploy in progress:
+# interrupting Terraform or Serverless mid-apply can leave the
+# environment half-updated.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.stage }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.stage }}
+    env:
+      STAGE: ${{ inputs.stage }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      DJANGO_ALLOWED_HOST: ${{ vars.DJANGO_ALLOWED_HOST || 'placeholder.invalid' }}
+    steps:
+      - name: Check branch, stage and required variables
+        run: |
+          set -euo pipefail
+          case "$STAGE" in
+            staging)
+              test "$GITHUB_REF" = "refs/heads/staging" || {
+                echo "::error::Deploy staging from the staging branch, not $GITHUB_REF."
+                exit 1
+              }
+              ;;
+            production)
+              test "$GITHUB_REF" = "refs/heads/master" || {
+                echo "::error::Deploy production from the master branch, not $GITHUB_REF."
+                exit 1
+              }
+              ;;
+            *)
+              echo "::error::Unknown stage: $STAGE"
+              exit 1
+              ;;
+          esac
+          test -n "$AWS_ROLE_ARN" || {
+            echo "::error::Set the AWS_ROLE_ARN variable in the $STAGE GitHub environment."
+            exit 1
+          }
+          test -n "$TF_STATE_BUCKET" || {
+            echo "::error::Set the TF_STATE_BUCKET variable in the $STAGE GitHub environment. Remote state is mandatory; without it Terraform starts from empty state."
+            exit 1
+          }
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      # Mandatory, with no skip switch: Terraform provisions the
+      # environment and publishes the SSM parameters that the Serverless
+      # deploy below reads. The partial S3 backend in
+      # infra/<stage>/backend.tf is completed here from environment
+      # variables; the lock is the native S3 lock file.
+      - name: Terraform init with remote S3 state
+        working-directory: infra/${{ inputs.stage }}
+        run: |
+          terraform init -input=false -lockfile=readonly \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=$STAGE/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform apply
+        working-directory: infra/${{ inputs.stage }}
+        run: terraform apply -input=false -auto-approve
+
+      - name: Install Serverless Framework
+        run: npm ci
+
+      - name: Build the Lambda image
+        run: docker build --file "Dockerfile.$STAGE" --tag "django-lambda-function-url:$STAGE" .
+
+      # Serverless builds and pushes the image to ECR as part of the
+      # deploy, reading secrets and environment values from SSM. No
+      # .env file is written and no long-lived AWS key exists anywhere.
+      - name: Serverless deploy
+        run: npx sls deploy --stage "$STAGE" --region "$AWS_REGION"
+
+      # Migrations run after the deploy by invoking the function
+      # directly; the entry point only accepts an allowlist of
+      # management commands. Production also publishes static files.
+      - name: Run migrations by invoking the function
+        run: |
+          set -euo pipefail
+          invoke() {
+            aws lambda invoke \
+              --function-name "django-lambda-$STAGE-app" \
+              --payload "{\"management_command\": \"$1\"}" \
+              --cli-binary-format raw-in-base64-out \
+              --region "$AWS_REGION" \
+              response.json
+            cat response.json
+            python3 - <<'PY'
+          import json, sys
+          with open("response.json", encoding="utf-8") as fh:
+              response = json.load(fh)
+          if response.get("statusCode") != 200:
+              sys.exit(f"Management command failed: {response}")
+          PY
+          }
+          invoke migrate
+          if [ "$STAGE" = "production" ]; then
+            invoke collectstatic
+          fi

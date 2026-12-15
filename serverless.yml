@@ -43,8 +43,8 @@ params:
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
-      DJANGO_SUPERUSER_USERNAME: ${ssm:/staging/django/superuser-username}
-      DJANGO_SUPERUSER_EMAIL: ${ssm:/staging/django/superuser-email}
+      DJANGO_SUPERUSER_USERNAME: ${ssm:/production/django/superuser-username}
+      DJANGO_SUPERUSER_EMAIL: ${ssm:/production/django/superuser-email}
       # Exact Function URL host for ALLOWED_HOSTS (never a wildcard).
       # The host only exists after the first deploy, so deploy once,
       # read the Function URL, then redeploy with the real host:
