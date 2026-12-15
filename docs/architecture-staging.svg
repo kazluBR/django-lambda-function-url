@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title desc">
+  <title id="title">Staging architecture</title>
+  <desc id="desc">Browser traffic reaches Django on Lambda through a Function URL. The function runs in private VPC subnets without a NAT gateway, stores SQLite on EFS, uploads media to private S3 through its execution role and the S3 gateway endpoint, serves static files with WhiteNoise, and receives SSM secrets injected at deploy time by Terraform and Serverless Framework.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; }
+      .vpc { fill: #eff6ff; stroke: #2563eb; stroke-width: 2; stroke-dasharray: 10 7; }
+      .box { fill: #ffffff; stroke: #475569; stroke-width: 2; }
+      .aws { fill: #fff7ed; stroke: #c2410c; }
+      .data { fill: #ecfdf5; stroke: #047857; }
+      .deploy { fill: #f5f3ff; stroke: #6d28d9; }
+      .title { font: 700 34px Arial, Helvetica, sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 18px Arial, Helvetica, sans-serif; fill: #475569; }
+      .label { font: 700 20px Arial, Helvetica, sans-serif; fill: #0f172a; }
+      .small { font: 400 16px Arial, Helvetica, sans-serif; fill: #334155; }
+      .tiny { font: 400 14px Arial, Helvetica, sans-serif; fill: #475569; }
+      .line { stroke: #334155; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+      .dash { stroke-dasharray: 7 6; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="675"/>
+  <text class="title" x="48" y="58">Staging architecture</text>
+  <text class="subtitle" x="48" y="88">Low fixed cost for one-person testing: SQLite on EFS, no database server, no NAT gateway</text>
+
+  <rect class="panel" x="40" y="118" width="1120" height="390" rx="18"/>
+  <rect class="vpc" x="485" y="150" width="645" height="228" rx="16"/>
+  <text class="label" x="510" y="184">Private VPC · no NAT gateway</text>
+
+  <rect class="box" x="70" y="238" width="150" height="96" rx="12"/>
+  <text class="label" x="145" y="276" text-anchor="middle">Browser</text>
+  <text class="small" x="145" y="304" text-anchor="middle">HTTPS</text>
+
+  <rect class="box aws" x="270" y="228" width="190" height="116" rx="12"/>
+  <text class="label" x="365" y="266" text-anchor="middle">Lambda</text>
+  <text class="label" x="365" y="292" text-anchor="middle">Function URL</text>
+  <text class="small" x="365" y="318" text-anchor="middle">public endpoint</text>
+
+  <rect class="box aws" x="515" y="218" width="230" height="136" rx="12"/>
+  <text class="label" x="630" y="254" text-anchor="middle">Django on Lambda</text>
+  <text class="small" x="630" y="282" text-anchor="middle">container image</text>
+  <text class="small" x="630" y="306" text-anchor="middle">512 MB · 30 s timeout</text>
+  <text class="small" x="630" y="330" text-anchor="middle">WhiteNoise static files</text>
+
+  <rect class="box data" x="830" y="178" width="250" height="104" rx="12"/>
+  <text class="label" x="955" y="214" text-anchor="middle">EFS file system</text>
+  <text class="small" x="955" y="242" text-anchor="middle">SQLite at /mnt/db</text>
+  <text class="tiny" x="955" y="264" text-anchor="middle">rollback journal · no WAL</text>
+
+  <rect class="box data" x="830" y="398" width="250" height="104" rx="12"/>
+  <text class="label" x="955" y="434" text-anchor="middle">Private S3 bucket</text>
+  <text class="small" x="955" y="462" text-anchor="middle">media uploads</text>
+  <text class="tiny" x="955" y="484" text-anchor="middle">execution role · gateway endpoint</text>
+
+  <path class="line" d="M220 286 H262"/>
+  <path class="line" d="M460 286 H507"/>
+  <path class="line" d="M745 258 C790 240 790 230 822 230"/>
+  <path class="line" d="M700 354 C760 410 790 440 822 450"/>
+  <text class="tiny" x="630" y="368" text-anchor="middle">No outbound internet from the function</text>
+
+  <rect class="panel" x="40" y="532" width="1120" height="104" rx="18"/>
+  <text class="label" x="68" y="568">Deploy path</text>
+
+  <rect class="box deploy" x="210" y="550" width="190" height="62" rx="10"/>
+  <text class="label" x="305" y="588" text-anchor="middle">Terraform</text>
+
+  <rect class="box deploy" x="470" y="550" width="230" height="62" rx="10"/>
+  <text class="label" x="585" y="580" text-anchor="middle">SSM Parameter Store</text>
+  <text class="tiny" x="585" y="600" text-anchor="middle">generated secrets</text>
+
+  <rect class="box deploy" x="770" y="550" width="260" height="62" rx="10"/>
+  <text class="label" x="900" y="580" text-anchor="middle">Serverless Framework v3</text>
+  <text class="tiny" x="900" y="600" text-anchor="middle">injects secrets at deploy time</text>
+
+  <path class="line dash" d="M400 581 H462"/>
+  <path class="line dash" d="M700 581 H762"/>
+  <path class="line dash" d="M900 550 C900 505 700 505 650 362"/>
+</svg>

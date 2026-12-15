@@ -44,17 +44,7 @@ see the staging limitation below.
 
 ### Staging
 
-```mermaid
-flowchart LR
-    Browser -->|HTTPS| URL[Lambda Function URL]
-    URL --> Fn[Django container<br/>512 MB, 30 s timeout]
-    Fn -->|SQLite at /mnt/db| EFS[(EFS file system)]
-    Fn -->|media, via execution role| S3[(Private S3 bucket)]
-    Fn --> Logs[CloudWatch Logs]
-    TF[Terraform] -->|creates infra, publishes SSM parameters| SSM[(SSM Parameter Store)]
-    SLS[Serverless Framework v3] -->|reads SSM at deploy time| SSM
-    SLS -->|deploys image| Fn
-```
+![Staging architecture: Django on Lambda in private VPC subnets without a NAT gateway, SQLite on EFS, media in private S3, WhiteNoise static files, and SSM secrets injected at deploy time](docs/architecture-staging.svg)
 
 Static files are served by WhiteNoise from inside the image. There is no
 database server and no fixed network cost: the EFS file system only
@@ -72,19 +62,7 @@ charges for the data stored.
 
 ### Production
 
-```mermaid
-flowchart LR
-    Browser -->|HTTPS| URL[Lambda Function URL]
-    URL --> Fn[Django container<br/>512 MB, 30 s timeout]
-    Fn -->|PostgreSQL, private subnets| RDS[(RDS PostgreSQL 17<br/>db.t4g.micro)]
-    Fn -->|static and media, via execution role| S3[(Private S3 bucket)]
-    Browser -->|static and media| CF[CloudFront]
-    CF -->|Origin Access Control| S3
-    Fn --> Logs[CloudWatch Logs]
-    TF[Terraform] -->|creates infra, publishes SSM parameters| SSM[(SSM Parameter Store)]
-    SLS[Serverless Framework v3] -->|reads SSM at deploy time| SSM
-    SLS -->|deploys image| Fn
-```
+![Production architecture: Django on Lambda in private VPC subnets without a NAT gateway, private RDS PostgreSQL 17, static and media files in private S3 behind CloudFront Origin Access Control, and SSM secrets injected at deploy time](docs/architecture-production.svg)
 
 The RDS instance is not publicly accessible, and its security group
 accepts connections only from the Lambda function's security group, so
