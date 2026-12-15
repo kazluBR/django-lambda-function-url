@@ -11,10 +11,22 @@ redirect, and CSRF origin checks expect HTTPS termination). Origin
 and Referer are rewritten to the emulated HTTPS origin for the same
 CSRF reason. This is a manual-testing convenience only; it is never
 part of the deploy path.
+
+Production additionally points STATIC_URL/MEDIA_URL at an emulated
+CloudFront domain, which does not serve anything locally, so the
+production proxy (when the harness passes the bucket and CloudFront
+host) rewrites those URLs in HTML responses to loopback paths and
+serves /static/ and /media/ objects straight from the emulated S3
+bucket. That keeps the manual Admin styled and media visible; it
+does not prove CloudFront delivery, which only a real deploy does.
+Staging serves statics through WhiteNoise and needs none of this.
 """
 
 from __future__ import annotations
 
+import datetime
+import hashlib
+import hmac
 import http.client
 import http.server
 import os
@@ -25,6 +37,11 @@ TARGET_HOST_HEADER = os.environ.get("FLOCI_FUNCTION_HOST", "")
 TARGET_CONNECT_HOST = os.environ.get("FLOCI_PROXY_TARGET_HOST", "floci")
 TARGET_CONNECT_PORT = int(os.environ.get("FLOCI_PROXY_TARGET_PORT", "4566"))
 LISTEN_PORT = int(os.environ.get("FLOCI_PROXY_LISTEN_PORT", "8000"))
+# Production only: emulated S3 bucket holding static/media objects
+# and the emulated CloudFront host Django puts in STATIC_URL and
+# MEDIA_URL. Empty in staging (WhiteNoise statics).
+STATIC_BUCKET = os.environ.get("FLOCI_STATIC_BUCKET", "")
+CLOUDFRONT_HOST = os.environ.get("FLOCI_CLOUDFRONT_HOST", "").strip("/")
 
 HOP_BY_HOP = {
     "connection",
@@ -36,6 +53,53 @@ HOP_BY_HOP = {
     "transfer-encoding",
     "upgrade",
 }
+
+
+
+def _s3_authorization(method: str, path: str) -> dict[str, str]:
+    """SigV4 headers for a path-style GET/HEAD on the emulated bucket.
+
+    The bucket policy only allows the CloudFront distribution, so an
+    unsigned request is not a reliable way in even against the
+    emulator; signing with the harness fake credentials mirrors how
+    boto3 reaches the same bucket from inside the Lambda container.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    host = f"{TARGET_CONNECT_HOST}:{TARGET_CONNECT_PORT}"
+    canonical_headers = (
+        f"host:{host}\n"
+        "x-amz-content-sha256:UNSIGNED-PAYLOAD\n"
+        f"x-amz-date:{amz_date}\n"
+    )
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+    canonical_request = "\n".join([
+        method, urllib.parse.quote(path, safe="/~"), "",
+        canonical_headers, signed_headers, "UNSIGNED-PAYLOAD",
+    ])
+    scope = f"{date_stamp}/us-east-1/s3/aws4_request"
+    string_to_sign = "\n".join([
+        "AWS4-HMAC-SHA256", amz_date, scope,
+        hashlib.sha256(canonical_request.encode()).hexdigest(),
+    ])
+    def sign(key: bytes, message: str) -> bytes:
+        return hmac.new(key, message.encode(), hashlib.sha256).digest()
+    signing_key = sign(sign(sign(sign(b"AWS4test", date_stamp),
+                                  "us-east-1"), "s3"), "aws4_request")
+    signature = hmac.new(signing_key, string_to_sign.encode(),
+                         hashlib.sha256).hexdigest()
+    return {
+        "Host": host,
+        "X-Amz-Date": amz_date,
+        "X-Amz-Content-Sha256": "UNSIGNED-PAYLOAD",
+        "Authorization": (
+            "AWS4-HMAC-SHA256 "
+            f"Credential=test/{scope}, "
+            f"SignedHeaders={signed_headers}, "
+            f"Signature={signature}"
+        ),
+    }
 
 
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
@@ -65,6 +129,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(length) if length else b""
 
     def _forward(self) -> None:
+        if self._serve_bucket_object():
+            return
         if not TARGET_HOST_HEADER:
             self.send_error(502, "FLOCI_FUNCTION_HOST is not configured")
             return
@@ -74,6 +140,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         for name, value in self.headers.items():
             lowered = name.lower()
             if lowered in HOP_BY_HOP or lowered in {"host", "content-length"}:
+                continue
+            if lowered == "accept-encoding" and CLOUDFRONT_HOST:
+                # HTML is rewritten below, so ask for identity
+                # encoding instead of decoding gzip to patch URLs.
                 continue
             if lowered == "origin":
                 value = emulated_origin
@@ -104,6 +174,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         finally:
             connection.close()
 
+        payload = self._rewrite_cloudfront_urls(response, payload)
         self.send_response(response.status, response.reason)
         for name, value in response.getheaders():
             lowered = name.lower()
@@ -116,6 +187,69 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
+
+    def _serve_bucket_object(self) -> bool:
+        """Serve /static/ and /media/ from the emulated S3 bucket.
+
+        Production only (STATIC_BUCKET set by the harness). Returns
+        True when the request was handled here instead of forwarded
+        to the Function URL.
+        """
+        if not STATIC_BUCKET or self.command not in {"GET", "HEAD"}:
+            return False
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith(("/static/", "/media/")):
+            return False
+        key_path = f"/{STATIC_BUCKET}{parsed.path}"
+        headers = _s3_authorization(self.command, key_path)
+        range_header = self.headers.get("Range")
+        if range_header:
+            headers["Range"] = range_header
+        connection = http.client.HTTPConnection(
+            TARGET_CONNECT_HOST, TARGET_CONNECT_PORT, timeout=60
+        )
+        try:
+            connection.request(
+                self.command, urllib.parse.quote(key_path, safe="/~"),
+                headers=headers,
+            )
+            response = connection.getresponse()
+            payload = response.read()
+        except OSError as error:
+            self.send_error(502, f"Emulated S3 unreachable: {error}")
+            return True
+        finally:
+            connection.close()
+        self.send_response(response.status, response.reason)
+        for name, value in response.getheaders():
+            lowered = name.lower()
+            if lowered in HOP_BY_HOP or lowered in {
+                "content-length", "x-amz-id-2", "x-amz-request-id",
+            }:
+                continue
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+        return True
+
+    def _rewrite_cloudfront_urls(
+        self, response: http.client.HTTPResponse, payload: bytes
+    ) -> bytes:
+        """Point emulated CloudFront static/media URLs at this proxy."""
+        if not CLOUDFRONT_HOST:
+            return payload
+        content_type = (response.getheader("Content-Type") or "").lower()
+        if "text/html" not in content_type:
+            return payload
+        text = payload.decode("utf-8", errors="replace")
+        for prefix in ("/static/", "/media/"):
+            for scheme in ("https://", "http://", "//"):
+                text = text.replace(
+                    f"{scheme}{CLOUDFRONT_HOST}{prefix}", prefix
+                )
+        return text.encode("utf-8")
 
     def _rewrite_location(self, value: str) -> str:
         """Keep redirects on the loopback proxy origin."""

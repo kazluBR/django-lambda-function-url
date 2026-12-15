@@ -79,6 +79,14 @@ services:
     environment:
       FLOCI_FUNCTION_HOST: ${FLOCI_BROWSER_PRODUCTION_HOST:-placeholder.invalid}
       FLOCI_PROXY_LISTEN_PORT: "8001"
+      # Production statics/media live behind the emulated
+      # CloudFront domain, which serves nothing locally. The
+      # harness passes the bucket and CloudFront host (read from
+      # emulated SSM) so this proxy can rewrite those URLs in
+      # HTML and serve /static/ and /media/ from emulated S3.
+      # Manual testing only; CloudFront delivery is not proven.
+      FLOCI_STATIC_BUCKET: ${FLOCI_BROWSER_PRODUCTION_BUCKET:-}
+      FLOCI_CLOUDFRONT_HOST: ${FLOCI_BROWSER_PRODUCTION_CLOUDFRONT_HOST:-}
     ports:
       - "127.0.0.1:8001:8001"
     volumes:

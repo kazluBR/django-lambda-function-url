@@ -153,6 +153,28 @@ may not resolve in a browser and has no local TLS termination, so
 opening it directly is not the reliable path; the curl examples
 below send the same headers by hand, exactly like the harness.
 
+Production statics and media live behind the emulated CloudFront
+domain (`STATIC_URL`/`MEDIA_URL`), which serves nothing locally,
+so the production proxy additionally rewrites those CloudFront
+URLs in HTML responses to loopback paths and serves `/static/`
+and `/media/` objects straight from the emulated S3 bucket. That
+keeps the production Admin styled and uploaded media visible in
+the browser. It is a manual-testing convenience only: CloudFront
+delivery and caching are not proven by the harness, only by a
+real deploy. Staging needs none of this; its statics come from
+WhiteNoise inside the function.
+
+Manual image uploads through the browser hit the same emulator
+limitation as the harness check: Floci corrupts binary multipart
+bodies on their way through the emulated Function URL event, so
+uploading a real PNG/JPG in the Admin fails with `Upload a valid
+image. The file you uploaded was either not an image or a
+corrupted image.` That is the emulator, not the template; a real
+Function URL base64-preserves binary bodies. To exercise the
+upload path manually, save the category without an image (the
+field is optional) or upload an ASCII PPM image, which survives
+the emulator's text body handling like the harness check does.
+
 Serverless Framework names each function
 `<service>-<stage>-<function key>`, so this template deploys
 `django-lambda-staging-app` and `django-lambda-production-app`
@@ -321,7 +343,7 @@ emulator setup.
 | Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless, redirected to the emulator by the harness-only plugin in the disposable copy, builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
 | The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, AWS-side request handling, and real path preservation (Floci strips the trailing slash from event paths, so the disposable copy restores it with a harness-only wrapper; that does not prove a real Function URL preserves paths, only that Django behaves once the path is intact) |
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container (Floci proxies RDS on a 7001-7099 port, not 5432, so the harness advertises the Compose hostname `floci` as the RDS endpoint host, discovers the proxy port from `DescribeDBInstances`, and injects it as `DB_PORT` into the disposable copy only) | SQLite-on-EFS locking under real parallel traffic, production database performance, or real RDS endpoint/port behavior (a real RDS endpoint serves 5432; the proxy port is emulator-only) |
-| Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends an ASCII PPM image because Floci's Function URL event handling corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so the upload check deliberately uses an ASCII image; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
+| Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends an ASCII PPM image because Floci's Function URL event handling corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so the upload check deliberately uses an ASCII image; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files (the production browser proxy rewrites emulated CloudFront URLs and serves the bucket objects locally for manual testing; that proves the objects are in emulated S3, not that CloudFront would deliver them), or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
 | Fast cleanup removes the disposable emulator environment (Compose project and volumes, Floci sidecars, harness network, `local/.work` except the log), so re-runs start clean without manual teardown | The Serverless remove / Terraform destroy path, unless you run `-FullTeardown` / `--full-teardown`: default cleanup deliberately skips destroy because the emulator state is disposable and destroy has hung inside Floci |
 
@@ -396,6 +418,23 @@ sandbox account before relying on it.
   first. `-FullTeardown` / `--full-teardown` remains available
   when you deliberately want to prove `sls remove` and
   `terraform destroy`.
+- **Manual Admin image upload says `Upload a valid image...` for
+  every real PNG/JPG** — the known Floci binary-body limitation,
+  same as the harness check above: the emulated Function URL
+  corrupts binary multipart bodies, including ones sent from your
+  browser through the loopback proxy. Save the category without
+  an image (the field is optional) or upload an ASCII PPM image.
+  A real Function URL base64-preserves binary bodies; only a real
+  deploy proves that path.
+- **Production Admin loads unstyled, or static/media URLs point
+  at `*.cloudfront.net` and fail** — an old harness version let
+  production `STATIC_URL`/`MEDIA_URL` reach the browser as the
+  emulated CloudFront domain, which serves nothing locally.
+  Update and re-run: the production browser proxy now rewrites
+  those URLs to `127.0.0.1:8001` paths and serves `/static/` and
+  `/media/` from the emulated S3 bucket. `collectstatic` having
+  passed means the objects are in the bucket; CloudFront delivery
+  itself is still only proven by a real deploy.
 - **Browser proxy port already in use (8000/8001)** — the harness
   warns and continues without that stage's browser proxy; free the
   port and re-run, or use the curl examples above.

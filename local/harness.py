@@ -766,10 +766,32 @@ def start_browser_proxy(stage: str, host: str) -> None:
         )
         return
     env_name = f"FLOCI_BROWSER_{stage.upper()}_HOST"
+    extra_env = {env_name: host}
+    if stage == "production":
+        # Production STATIC_URL/MEDIA_URL point at the emulated
+        # CloudFront domain, which serves nothing locally, so the
+        # production proxy also needs the bucket and that host to
+        # rewrite those URLs and serve /static/ and /media/ from
+        # emulated S3. Best effort like the proxy itself: without
+        # them the Admin still works, just unstyled.
+        try:
+            extra_env["FLOCI_BROWSER_PRODUCTION_BUCKET"] = ssm_value(
+                "/production/bucket/storage"
+            )
+            extra_env["FLOCI_BROWSER_PRODUCTION_CLOUDFRONT_HOST"] = (
+                ssm_value("/production/cloudfront/url").strip("/")
+            )
+        except Exception as error:
+            log(
+                "  WARNING: could not read production bucket/"
+                "CloudFront host from emulated SSM; browser Admin "
+                f"statics may not load: {type(error).__name__}: "
+                f"{safe_text(error)}"
+            )
     result = compose(
         "--profile", "browser", "up", "-d", f"browser-{stage}",
         check=False,
-        extra_env={env_name: host},
+        extra_env=extra_env,
     )
     if result.returncode != 0:
         log(
