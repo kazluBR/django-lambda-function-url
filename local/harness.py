@@ -38,6 +38,7 @@ FAKE_SECRET_KEY = "test"
 REGION = "us-east-1"
 STAGES = ("staging", "production")
 FLOCI_IMAGE = "floci/floci:2.6.0"
+SERVERLESS_LOCALSTACK_VERSION = "1.4.0"
 
 LOCAL_DIR = Path(__file__).resolve().parent
 ROOT = LOCAL_DIR.parent
@@ -96,8 +97,16 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("AWS_", "FLOCI_SSM_"))
-        and key not in {"TF_VAR_aws_profile"}
+        if not key.startswith(("AWS_", "FLOCI_SSM_", "LOCALSTACK_"))
+        and key
+        not in {
+            "TF_VAR_aws_profile",
+            "EDGE_PORT",
+            "USE_SSL",
+            "BUCKET_MARKER_LOCAL",
+            "LAMBDA_MOUNT_CWD",
+            "IMAGE_NAME",
+        }
     }
     env.update(
         {
@@ -288,24 +297,47 @@ def prepare_copies() -> None:
 
 
 def patch_serverless_copy() -> None:
-    """Add the explicit emulator endpoint to the disposable copy.
+    """Redirect every Serverless AWS client to Floci in the copy.
 
-    provider.endpoint redirects Serverless Framework's deploy calls to
-    Floci, but it does not redirect the ${ssm:...} variable resolver in
-    Serverless Framework v3. Those references are therefore removed
-    from the copy by resolve_ssm_references() before any sls command.
-    The real serverless.yml is never modified.
+    Serverless Framework v3 has no supported provider.endpoint setting:
+    it warns that the property is unrecognized and its deploy clients
+    ignore AWS_ENDPOINT_URL. The harness therefore installs the exact
+    serverless-localstack plugin version below only in the disposable
+    copy (see install_serverless_localstack) and enables it for both
+    stages with autostart disabled. With autostart off the plugin only
+    reconfigures the framework AWS SDK endpoints to the loopback
+    emulator; it does not start LocalStack and needs no auth token.
+    The ${ssm:...} references are still removed separately by
+    resolve_ssm_references() before any sls command. The real
+    serverless.yml and package files are never modified.
     """
     path = APP_COPY / "serverless.yml"
     text = path.read_text(encoding="utf-8")
-    if "endpoint:" in text:
+    if "serverless-localstack" in text or "localstack:" in text:
+        raise HarnessError("serverless.yml already configures localstack; aborting.")
+    if re.search(r"(?m)^\s+endpoint\s*:", text):
         raise HarnessError("serverless.yml already defines an endpoint; aborting.")
-    marker = "  stage: ${opt:stage, 'staging'}\n"
-    if marker not in text:
-        raise HarnessError("Could not find provider stage line in serverless.yml.")
+    custom_marker = "custom:\n"
+    if custom_marker not in text:
+        raise HarnessError("Could not find custom section in serverless.yml.")
+    localstack_config = (
+        "  # Local Floci harness only: redirect every Serverless AWS\n"
+        "  # client to the loopback emulator. Autostart stays off, so\n"
+        "  # no LocalStack container or auth token is involved.\n"
+        "  localstack:\n"
+        "    stages: [staging, production]\n"
+        "    host: http://127.0.0.1\n"
+        "    edgePort: 4566\n"
+        "    autostart: false\n"
+    )
+    text = text.replace(custom_marker, custom_marker + localstack_config, 1)
+    plugins_marker = "plugins:\n"
+    if plugins_marker not in text:
+        raise HarnessError("Could not find plugins section in serverless.yml.")
     text = text.replace(
-        marker,
-        marker + f"  endpoint: {ENDPOINT} # local Floci harness only\n",
+        plugins_marker,
+        plugins_marker
+        + "  - serverless-localstack # local Floci harness only; first on purpose\n",
         1,
     )
     # ALLOWED_HOSTS needs no patch: serverless.yml already reads
@@ -313,7 +345,6 @@ def patch_serverless_copy() -> None:
     # discovers the Function URL host after the first deploy and
     # redeploys with it, mirroring the documented two-step flow.
     path.write_text(text, encoding="utf-8")
-
 
 
 def ssm_parameter(name: str) -> dict:
@@ -384,7 +415,7 @@ def resolve_ssm_references() -> None:
     """Remove every ${ssm:...} reference from the disposable copy.
 
     Serverless Framework v3 resolves ${ssm:...} with an SSM client that
-    ignores both AWS_ENDPOINT_URL and provider.endpoint, so leaving a
+    ignores AWS_ENDPOINT_URL, so leaving a
     reference in the copy would send fake credentials to real AWS.
     Instead, the harness reads the parameters itself through the AWS
     CLI pinned to the loopback endpoint, rewrites the copy to read
@@ -473,15 +504,90 @@ def ensure_ssm_env() -> None:
 
 
 def assert_serverless_copy_safe() -> None:
+    """Refuse Serverless unless the loopback redirect is fully armed."""
     path = APP_COPY / "serverless.yml"
+    if not path.exists():
+        raise HarnessError("Disposable serverless.yml copy is missing.")
     text = path.read_text(encoding="utf-8")
-    if f"endpoint: {ENDPOINT}" not in text:
-        raise HarnessError("Disposable serverless.yml lost its loopback endpoint.")
+    required = (
+        "  localstack:\n"
+        "    stages: [staging, production]\n"
+        "    host: http://127.0.0.1\n"
+        "    edgePort: 4566\n"
+        "    autostart: false\n",
+        "plugins:\n"
+        "  - serverless-localstack # local Floci harness only; first on purpose\n",
+    )
+    if any(snippet not in text for snippet in required):
+        raise HarnessError(
+            "Disposable serverless.yml lost its loopback redirect plugin "
+            "configuration; refusing to run Serverless."
+        )
+    plugin_index = text.index("- serverless-localstack")
+    for other_plugin in ("- serverless-prune-plugin", "- serverless-plugin-aws-alerts"):
+        if other_plugin in text and text.index(other_plugin) < plugin_index:
+            raise HarnessError(
+                "serverless-localstack must stay first in the disposable "
+                "copy plugin list; refusing to run Serverless."
+            )
+    if re.search(r"(?m)^\s+endpoint\s*:", text):
+        raise HarnessError(
+            "Disposable serverless.yml contains an endpoint property. "
+            "Serverless Framework v3 does not support provider.endpoint; "
+            "refusing to run Serverless."
+        )
     if SSM_ANY_REFERENCE_RE.search(text):
         raise HarnessError(
             "Refusing to run Serverless: ${ssm:...} references remain in "
             "the disposable copy and would bypass the emulator endpoint."
         )
+    plugin_package = (
+        APP_COPY / "node_modules" / "serverless-localstack" / "package.json"
+    )
+    if not plugin_package.exists():
+        raise HarnessError(
+            "serverless-localstack is not installed in the disposable "
+            "copy; refusing to run Serverless against real AWS endpoints."
+        )
+    try:
+        installed_version = json.loads(
+            plugin_package.read_text(encoding="utf-8")
+        ).get("version")
+    except (OSError, json.JSONDecodeError) as error:
+        raise HarnessError(
+            "Could not verify the disposable serverless-localstack install."
+        ) from error
+    if installed_version != SERVERLESS_LOCALSTACK_VERSION:
+        raise HarnessError(
+            "Disposable serverless-localstack version is "
+            f"{installed_version!r}, expected {SERVERLESS_LOCALSTACK_VERSION}; "
+            "refusing to run Serverless."
+        )
+
+
+def install_serverless_localstack() -> None:
+    """Install the redirect plugin only inside the disposable copy."""
+    package_files = [APP_COPY / "package.json", APP_COPY / "package-lock.json"]
+    before = {path.name: path.read_bytes() for path in package_files}
+    log(
+        "Installing serverless-localstack "
+        f"{SERVERLESS_LOCALSTACK_VERSION} in the disposable copy only"
+    )
+    run(
+        [
+            "npm", "install", "--no-save", "--ignore-scripts",
+            "--no-audit", "--no-fund",
+            f"serverless-localstack@{SERVERLESS_LOCALSTACK_VERSION}",
+        ],
+        cwd=APP_COPY,
+    )
+    if any(path.read_bytes() != before[path.name] for path in package_files):
+        raise HarnessError(
+            "Disposable package.json/package-lock.json changed while "
+            "installing the harness-only plugin; aborting."
+        )
+    assert_serverless_copy_safe()
+    log("  Serverless AWS clients will be redirected to Floci loopback")
 
 PROVIDER_OVERRIDE = """\
 # Generated by local/harness.py inside a disposable copy. Never commit
@@ -550,9 +656,7 @@ def function_name(stage: str) -> str:
     return f"django-lambda-{stage}-django"
 
 
-def sls(stage: str, *args: str, allowed_host: str = "placeholder.invalid") -> None:
-    ensure_ssm_env()
-    assert_serverless_copy_safe()
+def serverless_env(allowed_host: str) -> dict[str, str]:
     extra_env = dict(RESOLVED_SSM_ENV)
     extra_env.update(
         {
@@ -560,12 +664,47 @@ def sls(stage: str, *args: str, allowed_host: str = "placeholder.invalid") -> No
             "DJANGO_SUPERUSER_EMAIL": "local-harness@example.invalid",
         }
     )
+    return extra_env
+
+
+def verify_serverless_redirect(stage: str, allowed_host: str) -> None:
+    """Prove the plugin armed before deploy/remove/package can call AWS.
+
+    `sls print` loads the configuration and plugins without deploying.
+    Its output contains the pre-resolved emulator secrets, so it is
+    captured sensitively and never copied to the harness log.
+    """
+    result = run(
+        ["npx", "sls", "print", "--stage", stage],
+        cwd=APP_COPY,
+        extra_env=serverless_env(allowed_host),
+        capture=True,
+        sensitive=True,
+        check=False,
+    )
+    output = result.stdout or ""
+    if (
+        result.returncode != 0
+        or "serverless-localstack: Reconfigured endpoints" not in output
+        or "unrecognized property 'endpoint'" in output
+        or "Skipping serverless-localstack" in output
+    ):
+        raise HarnessError(
+            "Serverless loopback redirect preflight failed for "
+            f"{stage}; refusing to run the requested Serverless command."
+        )
+    log(f"  Serverless redirect preflight ok for {stage} (Floci loopback)")
+
+
+def sls(stage: str, *args: str, allowed_host: str = "placeholder.invalid") -> None:
+    ensure_ssm_env()
+    assert_serverless_copy_safe()
+    verify_serverless_redirect(stage, allowed_host)
     run(
         ["npx", "sls", *args, "--stage", stage],
         cwd=APP_COPY,
-        extra_env=extra_env,
+        extra_env=serverless_env(allowed_host),
     )
-
 
 def function_url(stage: str) -> str:
     data = aws_json(
@@ -822,6 +961,7 @@ def run_harness(keep: bool) -> None:
         resolve_ssm_references()
         log("Installing Serverless Framework dependencies (npm ci)")
         run(["npm", "ci"], cwd=APP_COPY)
+        install_serverless_localstack()
         for stage in STAGES:
             log(f"Deploying {stage} container function (first pass)")
             if stage not in state["deployed"]:

@@ -741,12 +741,14 @@ The harness only ever talks to `http://127.0.0.1:4566` with fake
 `test`/`test` credentials, works on disposable copies under
 `local/.work`, and aborts before any call if an inherited AWS
 endpoint variable points anywhere else. Because Serverless Framework
-v3 does not redirect its `${ssm:...}` variable resolver to a custom
-endpoint, the harness reads those parameters from the emulator
-itself and removes every `${ssm:...}` reference from the disposable
-copy before invoking Serverless, passing values only through the
-child process environment; the real `serverless.yml` keeps its SSM
-references for real deploys. A green run proves the template wiring
+v3 has no supported custom-endpoint setting for its AWS clients or
+its `${ssm:...}` variable resolver, the harness reads those
+parameters from the emulator itself, removes every `${ssm:...}`
+reference from the disposable copy, and installs a redirect plugin
+only in that copy (autostart off, verified by a preflight before
+every Serverless command), passing values only through the child
+process environment; the real `serverless.yml` and package files
+keep their SSM references and dependencies for real deploys. A green run proves the template wiring
 is coherent end to end against the emulator; it does not prove
 Serverless Framework's own SSM resolver, real VPC/EFS/RDS behavior,
 IAM enforcement, CloudFront delivery, or the public Function URL.

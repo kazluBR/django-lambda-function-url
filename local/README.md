@@ -19,15 +19,20 @@ One run:
    copy to `${env:FLOCI_SSM_...}` placeholders (StringList parameters
    such as `subnetIds` become YAML lists of placeholders), and passes
    the values only in the Serverless child process environment;
-4. deploys both container functions with Serverless Framework
-   (explicit emulator endpoint in the disposable copy for the deploy
-   calls), including the two-step `ALLOWED_HOSTS` redeploy with the
+4. installs `serverless-localstack@1.4.0` with `npm install
+   --no-save` only inside the disposable copy, enables it first in
+   the copy's plugin list for staging and production with
+   `autostart: false`, and verifies with a captured `sls print`
+   preflight that it reconfigured every Serverless AWS client to
+   `127.0.0.1:4566` before any deploy, package, or remove command;
+5. deploys both container functions with Serverless Framework,
+   including the two-step `ALLOWED_HOSTS` redeploy with the
    discovered Function URL host;
-5. runs `migrate` (plus `collectstatic` in production) and
+6. runs `migrate` (plus `collectstatic` in production) and
    `createsuperuser` through direct Lambda invocation;
-6. calls each Function URL: hello view, Admin login, and an image
+7. calls each Function URL: hello view, Admin login, and an image
    upload through the Admin, verified afterwards in emulated S3;
-7. tears everything down (`sls remove`, `terraform destroy`,
+8. tears everything down (`sls remove`, `terraform destroy`,
    `docker compose down -v`). The run log stays at
    `local/.work/harness.log`.
 
@@ -94,21 +99,29 @@ prints the failing command; the full log is in
   is `000000000000` before applying anything.
 - Terraform runs from disposable copies with local state; the real
   S3 backend in `infra/*/backend.tf` is deleted from the copy and
-  never touched. The real `serverless.yml` is never edited either;
-  the explicit endpoint and the `${env:FLOCI_SSM_...}` placeholders
-  exist only in the copy.
-- Serverless Framework v3 resolves `${ssm:...}` variables with an SSM
-  client that ignores both `AWS_ENDPOINT_URL` and `provider.endpoint`.
-  An earlier harness version left those references in the copy, so the
-  resolver sent the fake `test`/`test` credentials to real AWS, which
-  rejected them (`The security token included in the request is
-  invalid`) and changed nothing, but broke the loopback-only promise.
-  The harness now removes every `${ssm:...}` reference from the copy
-  before invoking Serverless and refuses to run `sls` if any remain.
-  Parameter values travel only in the Serverless child environment;
-  the metadata saved under `local/.work` contains names, types and
-  StringList counts, never values, and captured SSM output is not
-  written to `harness.log`.
+  never touched. The real `serverless.yml`, `package.json`, and
+  `package-lock.json` are never edited either; the redirect plugin,
+  its configuration, and the `${env:FLOCI_SSM_...}` placeholders
+  exist only in the copy, and the harness verifies the package files
+  are byte-identical after the `--no-save` plugin install.
+- Serverless Framework v3 has no supported `provider.endpoint`
+  setting and its AWS clients ignore `AWS_ENDPOINT_URL`. Earlier
+  harness versions proved both halves the hard way: first the
+  `${ssm:...}` resolver, then the deploy/remove clients, sent the
+  fake `test`/`test` credentials to real AWS, which rejected them
+  (`The security token included in the request is invalid`) and
+  changed nothing, but broke the loopback-only promise. The harness
+  now removes every `${ssm:...}` reference from the copy, installs
+  `serverless-localstack@1.4.0` only in the copy with
+  `autostart: false` (redirect only: no LocalStack container and no
+  auth token), refuses to run `sls` unless that exact plugin and
+  loopback configuration are present, and runs a captured
+  `sls print` preflight before every Serverless command to prove
+  the endpoints were reconfigured. Parameter values travel only in
+  the Serverless child environment; the metadata saved under
+  `local/.work` contains names, types and StringList counts, never
+  values, and captured SSM/`sls print` output is not written to
+  `harness.log`.
 - While a run is up (including `-Keep`), treat `local/.work` as
   sensitive: generated Serverless artifacts and Terraform state there
   can contain the emulator secrets. A successful teardown removes
@@ -132,7 +145,7 @@ emulator setup.
 | Proves (against the emulator) | Does not prove |
 | --- | --- |
 | Both Terraform environments apply end to end, including VPC, security groups, EFS access point, RDS PostgreSQL 17, S3, IAM roles, SSM parameters, and CloudFront resources as API objects | Real AWS networking behavior: VPC routing, security group enforcement, EFS over NFS, or RDS managed behavior, backups, and failover |
-| Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
+| Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless, redirected to the emulator by the harness-only plugin in the disposable copy, builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
 | The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, and AWS-side request handling |
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container | SQLite-on-EFS locking under real parallel traffic, or production database performance |
 | Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 through the execution role | Real IAM policy enforcement, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
@@ -163,13 +176,15 @@ sandbox account before relying on it.
   (`docker compose -f local/compose.yaml logs`) before tearing
   down.
 - **`The security token included in the request is invalid` during
-  deploy** — an old harness version let Serverless resolve
-  `${ssm:...}` itself, outside the emulator endpoint. Update to a
-  harness version that logs `Pre-resolving ... SSM parameters from
-  Floci` and `disposable serverless.yml now contains no SSM variable
-  references` before `npm ci`, tear down any previous run, and
-  re-run. The fake credentials are rejected by real AWS, so this
-  error does not mean anything was changed there.
+  deploy or remove, or an `unrecognized property 'endpoint'`
+  warning** — an old harness version relied on the unsupported
+  `provider.endpoint` setting, so Serverless clients bypassed the
+  emulator. Update to a harness version that logs `Installing
+  serverless-localstack 1.4.0 in the disposable copy only` and
+  `Serverless redirect preflight ok for staging (Floci loopback)`
+  before deploying, tear down any previous run, and re-run. The
+  fake credentials are rejected by real AWS, so this error does not
+  mean anything was changed there.
 - **Emulator quirks** — Floci is pinned to `2.6.0` because Lambda,
   RDS, ECR, and Function URL behavior is version-sensitive. If a
   failure looks like an emulator limitation rather than a template
