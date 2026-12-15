@@ -910,34 +910,87 @@ def ssm_value(name: str) -> str:
 
 
 class FunctionUrlClient:
-    """Minimal HTTP client for the emulated Function URL.
+    """Minimal browser-like HTTP client for the emulated Function URL.
 
     Connects to 127.0.0.1:4566 directly and sends the Function URL
     host in the Host header, so no wildcard DNS for the emulated
     hostname is required on the host machine. X-Forwarded-Proto
     simulates the HTTPS termination a real Function URL provides,
     which Django's secure-cookie and CSRF settings expect.
+
+    Redirects are followed like a browser (up to five hops), because
+    Django, serverless-wsgi, or the emulator may normalize a path or
+    scheme with a 301/302 before the real page answers. Absolute
+    redirect targets for the emulated host are mapped back to the
+    loopback connection; redirects to any other host are refused so
+    the harness can never be led off the emulator.
     """
+
+    REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+    MAX_REDIRECTS = 5
 
     def __init__(self, base_url: str) -> None:
         parsed = urllib.parse.urlparse(base_url)
         self.host = parsed.hostname or ""
         self.port = parsed.port or 4566
         self.cookies: dict[str, str] = {}
+        self.final_path = "/"
+        self.last_location = ""
 
-    def request(
+    @staticmethod
+    def _scrub_location(location: str) -> str:
+        """Location for logs: keep shape, drop query values/fragments."""
+        parsed = urllib.parse.urlparse(location)
+        query = "&".join(
+            f"{key}=[redacted]"
+            for key, _value in urllib.parse.parse_qsl(
+                parsed.query, keep_blank_values=True
+            )
+        )
+        return safe_text(
+            urllib.parse.urlunparse(
+                (parsed.scheme, parsed.netloc, parsed.path, "", query, "")
+            )
+        )
+
+    def _resolve_redirect(self, current_path: str, location: str) -> str:
+        base = f"https://{self.host}:{self.port}{current_path}"
+        resolved = urllib.parse.urljoin(base, location)
+        parsed = urllib.parse.urlparse(resolved)
+        if parsed.scheme not in {"http", "https"}:
+            raise HarnessError(
+                "Refusing Function URL redirect with unsupported scheme: "
+                f"{self._scrub_location(location)}"
+            )
+        if (parsed.hostname or "") != self.host:
+            raise HarnessError(
+                "Refusing Function URL redirect to a different host: "
+                f"{self._scrub_location(location)}"
+            )
+        if parsed.port not in (None, 80, 443, self.port):
+            raise HarnessError(
+                "Refusing Function URL redirect to an unexpected port: "
+                f"{self._scrub_location(location)}"
+            )
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        return path
+
+    def _request_once(
         self,
         method: str,
         path: str,
-        body: bytes | None = None,
-        content_type: str | None = None,
+        body: bytes | None,
+        content_type: str | None,
+        referer_path: str,
     ) -> tuple[int, dict[str, str], str]:
         headers = {
             "Host": f"{self.host}:{self.port}",
             "X-Forwarded-Proto": "https",
             "X-Forwarded-Host": self.host,
             "Origin": f"https://{self.host}",
-            "Referer": f"https://{self.host}{path}",
+            "Referer": f"https://{self.host}{referer_path}",
         }
         if self.cookies:
             headers["Cookie"] = "; ".join(
@@ -966,6 +1019,64 @@ class FunctionUrlClient:
             return response.status, response_headers, text
         finally:
             connection.close()
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        content_type: str | None = None,
+    ) -> tuple[int, dict[str, str], str]:
+        current_method = method.upper()
+        current_path = path
+        current_body = body
+        current_content_type = content_type
+        referer_path = path
+        visited: set[tuple[str, str]] = set()
+        self.last_location = ""
+        for hop in range(self.MAX_REDIRECTS + 1):
+            key = (current_method, current_path)
+            if key in visited:
+                raise HarnessError(
+                    "Function URL redirect loop detected at "
+                    f"{current_method} {self._scrub_location(current_path)}"
+                )
+            visited.add(key)
+            status, headers, text = self._request_once(
+                current_method,
+                current_path,
+                current_body,
+                current_content_type,
+                referer_path,
+            )
+            self.final_path = current_path
+            location = headers.get("location", "")
+            if status not in self.REDIRECT_STATUSES or not location:
+                return status, headers, text
+            self.last_location = self._scrub_location(location)
+            if hop >= self.MAX_REDIRECTS:
+                raise HarnessError(
+                    f"Too many Function URL redirects (>{self.MAX_REDIRECTS}); "
+                    f"last Location: {self.last_location}"
+                )
+            log(
+                f"  redirect {hop + 1}: {current_method} "
+                f"{self._scrub_location(current_path)} -> HTTP {status} "
+                f"Location: {self.last_location}"
+            )
+            next_path = self._resolve_redirect(current_path, location)
+            if status in {301, 302, 303} and current_method not in {
+                "GET",
+                "HEAD",
+            }:
+                # Browser behavior: the follow-up becomes a GET and
+                # the original body/content type are dropped.
+                current_method = "GET"
+                current_body = None
+                current_content_type = None
+            referer_path = current_path
+            current_path = next_path
+        raise HarnessError("Function URL redirect handling did not finish")
 
 
 def csrf_token(html: str, context: str = "Admin page") -> str:
@@ -1009,9 +1120,11 @@ def check_stage(stage: str, url: str) -> None:
         f"  {stage} Admin login page HTTP {status}; "
         f"cookies present: {sorted(client.cookies)}"
     )
-    if status != 200:
+    if status != 200 or "csrfmiddlewaretoken" not in body:
         raise HarnessError(
-            f"{stage} Admin login page failed: HTTP {status}: "
+            f"{stage} Admin login page failed: HTTP {status} "
+            f"final_path={client.final_path} "
+            f"location={client.last_location or '-'}: "
             f"{safe_text(body, 500)}"
         )
     log(
@@ -1036,12 +1149,25 @@ def check_stage(stage: str, url: str) -> None:
         "application/x-www-form-urlencoded",
     )
     log(
-        f"  {stage} Admin login POST HTTP {status}; "
+        f"  {stage} Admin login POST HTTP {status} "
+        f"final_path={client.final_path}; "
         f"cookies present: {sorted(client.cookies)}"
     )
-    if status not in (301, 302):
+    # Redirects are followed, so success lands on the Admin index.
+    # A failed login also returns 200, but stays on the login form
+    # with an error note and no session cookie: never accept that.
+    if (
+        status != 200
+        or not client.final_path.startswith("/admin/")
+        or client.final_path.startswith("/admin/login")
+        or "sessionid" not in client.cookies
+        or "errornote" in body
+        or "Please enter the correct" in body
+    ):
         raise HarnessError(
-            f"{stage} Admin login failed: HTTP {status}: "
+            f"{stage} Admin login failed: HTTP {status} "
+            f"final_path={client.final_path} "
+            f"location={client.last_location or '-'}: "
             f"{safe_text(body, 500)}"
         )
     log("  Admin login ok")
@@ -1052,9 +1178,11 @@ def check_stage(stage: str, url: str) -> None:
         f"  {stage} Admin add page HTTP {status}; "
         f"cookies present: {sorted(client.cookies)}"
     )
-    if status != 200:
+    if status != 200 or "csrfmiddlewaretoken" not in body:
         raise HarnessError(
-            f"{stage} Admin add page failed: HTTP {status}: "
+            f"{stage} Admin add page failed: HTTP {status} "
+            f"final_path={client.final_path} "
+            f"location={client.last_location or '-'}: "
             f"{safe_text(body, 500)}"
         )
     boundary = "----floci-harness-boundary"
@@ -1076,10 +1204,23 @@ def check_stage(stage: str, url: str) -> None:
         "POST", "/admin/app/category/add/", payload,
         f"multipart/form-data; boundary={boundary}",
     )
-    log(f"  {stage} Admin image upload POST HTTP {status}")
-    if status not in (301, 302):
+    log(
+        f"  {stage} Admin image upload POST HTTP {status} "
+        f"final_path={client.final_path}"
+    )
+    # Success redirects to the changelist (followed to a final 200);
+    # a rejected upload re-renders the add form with errors. The S3
+    # listing below remains the decisive proof either way.
+    if (
+        status != 200
+        or client.final_path.startswith("/admin/app/category/add")
+        or "errornote" in body
+        or "errorlist" in body
+    ):
         raise HarnessError(
-            f"{stage} Admin image upload failed: HTTP {status}: "
+            f"{stage} Admin image upload failed: HTTP {status} "
+            f"final_path={client.final_path} "
+            f"location={client.last_location or '-'}: "
             f"{safe_text(body, 500)}"
         )
     log("  Admin image upload accepted")

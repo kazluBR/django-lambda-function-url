@@ -106,7 +106,13 @@ as well as to stderr, including unexpected exceptions, so sending
 not required. Function URL checks log each sub-step and HTTP status
 (hello, Admin login page, Admin login POST, Admin add page, upload
 POST) with cookie names only, and failure snippets scrub passwords,
-cookies, CSRF tokens, resolved SSM values, and form values.
+cookies, CSRF tokens, resolved SSM values, and form values. The
+Function URL client follows redirects like a browser (up to five
+hops, cookies preserved, each hop logged with a scrubbed Location)
+and refuses redirects to any host other than the emulated Function
+URL host, so path or scheme normalization by Django or the emulator
+does not fail the checks, while the harness still cannot be led off
+the loopback emulator.
 
 ## Manual testing while a run is kept
 
