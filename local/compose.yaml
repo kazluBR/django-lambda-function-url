@@ -1,0 +1,24 @@
+name: django-lambda-floci
+
+services:
+  floci:
+    # Exact version pinned on purpose: the harness behavior (Lambda and
+    # RDS containers, Function URLs, ECR) is emulator-version
+    # sensitive. Bump deliberately and re-run the harness.
+    image: floci/floci:2.6.0
+    environment:
+      # Fake credentials only. The harness refuses to run with any
+      # other endpoint or credential values (see harness.py).
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      FLOCI_BASE_URL: http://127.0.0.1:4566
+      FLOCI_DEFAULT_REGION: us-east-1
+    ports:
+      # Loopback only: the emulator is never exposed to the network.
+      - "127.0.0.1:4566:4566"
+    volumes:
+      # Floci runs Lambda and RDS as real Docker containers, so it
+      # needs access to the host Docker daemon. Only run this harness
+      # on a machine you trust, with code you trust.
+      - /var/run/docker.sock:/var/run/docker.sock

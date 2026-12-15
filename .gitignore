@@ -13,3 +13,6 @@ media
 terraform.tfstate*
 terraform.tfvars
 .infracost
+
+# Optional Floci local harness working copies and logs
+local/.work/

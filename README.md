@@ -710,10 +710,42 @@ SSM parameters without AWS credentials, which is expected locally.
 What local checks do **not** prove: VPC and security groups as a real
 network, EFS over NFS, managed RDS behavior, CloudFront delivery, AWS
 IAM enforcement, and the public Function URL. Those only exist in a
-real deploy. An optional local AWS emulator harness is planned as a
-later step of this template's modernization and is not included in
-this version, so there are no emulator commands to run yet; when it
-lands, this section will document what it proves and what it does not.
+real deploy.
+
+### Optional emulator harness (Floci)
+
+The `local/` directory contains an optional integration harness that
+runs the whole template against the Floci AWS emulator on your
+machine: it applies both Terraform environments, deploys both
+container functions with Serverless Framework, exercises the Function
+URLs (hello view, Admin login, image upload verified in emulated
+S3), and tears everything down. It is not part of the deploy path,
+not a required CI job, and deleting `local/` removes it completely.
+It needs a working Docker daemon (Lambda and RDS run as real
+containers), Terraform `>= 1.11.0, < 2.0.0`, Node 22 LTS, Python
+3.11+, and AWS CLI v2.
+
+Windows (PowerShell):
+
+```powershell
+.\local\run.ps1
+```
+
+macOS / Linux:
+
+```bash
+./local/run.sh
+```
+
+The harness only ever talks to `http://127.0.0.1:4566` with fake
+`test`/`test` credentials, works on disposable copies under
+`local/.work`, and aborts before any call if an inherited AWS
+endpoint variable points anywhere else, so it cannot reach a real
+AWS account. A green run proves the template wiring is coherent end
+to end against the emulator; it does not prove real VPC/EFS/RDS
+behavior, IAM enforcement, CloudFront delivery, or the public
+Function URL. See [local/README.md](local/README.md) for the full
+proves / does-not-prove table, safety notes, and troubleshooting.
 
 ## License
 
