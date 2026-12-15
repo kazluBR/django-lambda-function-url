@@ -258,12 +258,25 @@ When you are done, tear everything down, then re-run if needed:
   can contain the emulator secrets. A successful teardown removes
   those artifacts and state files; the log stays.
 
-One deliberate emulator workaround lives in the disposable copy: if
-a `parameter_group_name` ever appears in the production Terraform,
-the harness strips it from the copy before applying, because Floci
-does not seed the default RDS parameter groups. The template
-currently does not set one, and production Terraform is never
-modified for the emulator.
+Two deliberate emulator workarounds live in the disposable copy.
+If a `parameter_group_name` ever appears in the production
+Terraform, the harness strips it from the copy before applying,
+because Floci does not seed the default RDS parameter groups. The
+template currently does not set one, and production Terraform is
+never modified for the emulator.
+
+Floci's Function URL event also strips the trailing slash from the
+request path: `GET /admin/login/` reaches Django as
+`PATH_INFO=/admin/login`, so the Admin catch-all redirects to the
+login page with `next` pointing at itself and loops. A real AWS
+Function URL preserves the slash. The harness therefore writes a
+small `floci_entrypoint.py` wrapper into the disposable app copy
+and points only the copied Dockerfiles' `CMD` at it; the wrapper
+restores the trailing slash on HTTP event paths (file-like paths
+such as static assets are left untouched) and delegates to the real
+`django_lambda.entrypoint.handler`. Management-command invocations
+are unaffected, and the real Dockerfiles, `serverless.yml`, and
+entry point are verified byte-identical after preparing the copy.
 
 Docker socket warning: mounting `/var/run/docker.sock` gives the
 Floci container control over your Docker daemon. That is how Lambda
@@ -277,7 +290,7 @@ emulator setup.
 | --- | --- |
 | Both Terraform environments apply end to end, including VPC, security groups, EFS access point, RDS PostgreSQL 17, S3, IAM roles, SSM parameters, and CloudFront resources as API objects | Real AWS networking behavior: VPC routing, security group enforcement, EFS over NFS, or RDS managed behavior, backups, and failover |
 | Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless, redirected to the emulator by the harness-only plugin in the disposable copy, builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
-| The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, and AWS-side request handling |
+| The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, AWS-side request handling, and real path preservation (Floci strips the trailing slash from event paths, so the disposable copy restores it with a harness-only wrapper; that does not prove a real Function URL preserves paths, only that Django behaves once the path is intact) |
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container | SQLite-on-EFS locking under real parallel traffic, or production database performance |
 | Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 through the execution role | Real IAM policy enforcement, CloudFront delivery and caching of static/media files, or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
@@ -310,6 +323,14 @@ sandbox account before relying on it.
   `null` so `FileSystemConfigs` is omitted there. Update, tear
   down any previous run, and re-run; neither warning nor error
   should appear.
+- **Admin login redirect loop (`next=/admin/login...` nesting)** —
+  an old harness version let Floci's trailing-slash stripping reach
+  Django, so `/admin/login/` arrived as `/admin/login` and the
+  Admin catch-all redirected to itself. Update to a harness version
+  that logs `Floci trailing-slash entry point wrapper installed in
+  the disposable copy only`, tear down any previous run, and
+  re-run. This is an emulator event quirk, not a template bug: a
+  real Function URL preserves the slash.
 - **`Docker daemon is not reachable`** — start Docker Desktop and
   wait until it reports running, then re-run.
 - **Terraform or Node version errors** — the harness enforces
