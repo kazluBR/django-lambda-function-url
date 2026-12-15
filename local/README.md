@@ -280,6 +280,16 @@ sandbox account before relying on it.
   `localhost:4566/<account>/<region>/<repo>`. Update, tear down any
   previous run, and re-run; no insecure-registry or hosts-file
   change is needed.
+- **`File system Arn must be 1 to 256 characters`, or a
+  `functions.app.fileSystemConfig: must be object` warning** — an
+  old template version declared staging `FILE_SYSTEM_CONFIG` as a
+  list and production as `[]`. Serverless Framework expects a
+  single `{arn, localMountPath}` object (staging, for the EFS
+  mount) and no file system config at all in production, which
+  uses RDS; the function defaults the missing production param to
+  `null` so `FileSystemConfigs` is omitted there. Update, tear
+  down any previous run, and re-run; neither warning nor error
+  should appear.
 - **`Docker daemon is not reachable`** — start Docker Desktop and
   wait until it reports running, then re-run.
 - **Terraform or Node version errors** — the harness enforces
