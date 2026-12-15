@@ -117,6 +117,13 @@ termination a real Function URL provides, which Django's secure
 cookies and CSRF checks expect). That is exactly what the harness
 itself does.
 
+Serverless Framework names each function
+`<service>-<stage>-<function key>`, so this template deploys
+`django-lambda-staging-app` and `django-lambda-production-app`
+(service `django-lambda`, function key `app` in `serverless.yml`).
+The harness derives those names from `serverless.yml` instead of
+hard-coding them.
+
 PowerShell, from the repository root:
 
 ```powershell
@@ -129,7 +136,7 @@ $endpoint = "http://127.0.0.1:4566"
 # Function URLs for both environments
 foreach ($stage in "staging", "production") {
     $url = aws --endpoint-url $endpoint lambda get-function-url-config `
-        --function-name "django-lambda-$stage-django" `
+        --function-name "django-lambda-$stage-app" `
         --query FunctionUrl --output text
     "$stage hello: $url"
     "$stage Admin: $($url.TrimEnd('/'))/admin/"
@@ -138,7 +145,7 @@ foreach ($stage in "staging", "production") {
 # Hello view through the emulated Function URL (staging example).
 # Replace the host with the one printed for the stage you want.
 $stagingUrl = aws --endpoint-url $endpoint lambda get-function-url-config `
-    --function-name "django-lambda-staging-django" `
+    --function-name "django-lambda-staging-app" `
     --query FunctionUrl --output text
 $stagingHost = ([uri]$stagingUrl).Host
 curl.exe -i -H "Host: ${stagingHost}:4566" `

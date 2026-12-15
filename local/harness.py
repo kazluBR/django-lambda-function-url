@@ -44,6 +44,7 @@ SERVERLESS_LOCALSTACK_VERSION = "1.4.0"
 
 LOCAL_DIR = Path(__file__).resolve().parent
 ROOT = LOCAL_DIR.parent
+SERVERLESS_FILE = ROOT / "serverless.yml"
 WORK = LOCAL_DIR / ".work"
 APP_COPY = WORK / "app"
 STATE_FILE = WORK / "state.json"
@@ -654,8 +655,100 @@ def terraform(stage: str, *args: str) -> None:
     )
 
 
-def function_name(stage: str) -> str:
-    return f"django-lambda-{stage}-django"
+def _yaml_scalar(value: str) -> str:
+    """Return a plain/quoted YAML scalar without its inline comment."""
+    value = value.strip()
+    if value[:1] in {"'", '"'}:
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end == -1:
+            raise HarnessError(f"Unterminated quoted YAML scalar: {value!r}")
+        return value[1:end]
+    return value.split(" #", 1)[0].strip()
+
+
+def function_name(stage: str, serverless_file: Path | None = None) -> str:
+    """Derive the deployed Lambda name from serverless.yml.
+
+    Serverless Framework names a function
+    ``<service>-<stage>-<function key>`` unless the function declares
+    an explicit ``name:``. Reading both values from the real
+    configuration keeps the harness correct if a template user
+    renames the service or the function key; hard-coding the suffix
+    is what made an earlier run look up ``...-django`` after a
+    successful deploy of ``...-app``. Only the small, stable subset
+    of YAML needed here is parsed, so the harness stays stdlib-only.
+    """
+    if stage not in STAGES:
+        raise HarnessError(f"Unknown stage for function name: {stage!r}")
+    path = serverless_file or SERVERLESS_FILE
+    lines = path.read_text(encoding="utf-8").splitlines()
+
+    service = ""
+    functions: dict[str, str] = {}
+    section = ""
+    current_function = ""
+    function_entry_indent: int | None = None
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        top_level = re.match(r"^([A-Za-z][\w-]*):(?:\s+(.*))?$", line)
+        if top_level:
+            section = top_level.group(1)
+            current_function = ""
+            function_entry_indent = None
+            if section == "service":
+                service = _yaml_scalar(top_level.group(2) or "")
+            continue
+        if section != "functions":
+            continue
+        # Both mapping form ("  app:") and the list form this
+        # template uses ("  - app:") declare a function key.
+        entry = re.match(r"^(\s+)(?:-\s+)?([A-Za-z][\w-]*):\s*$", line)
+        if entry and (
+            function_entry_indent is None
+            or len(entry.group(1)) == function_entry_indent
+        ):
+            function_entry_indent = len(entry.group(1))
+            current_function = entry.group(2)
+            functions.setdefault(current_function, "")
+            continue
+        explicit = re.match(r"^\s+name:\s+(.+)$", line)
+        if explicit and current_function:
+            functions[current_function] = _yaml_scalar(explicit.group(1))
+
+    if not service or "${" in service:
+        raise HarnessError(
+            f"Could not read a plain service name from {path.name}; "
+            "the harness cannot derive the Lambda function name."
+        )
+    if "app" in functions:
+        function_key = "app"
+    elif len(functions) == 1:
+        function_key = next(iter(functions))
+    else:
+        raise HarnessError(
+            f"Expected an 'app' function in {path.name}, found: "
+            f"{sorted(functions) or 'none'}"
+        )
+
+    explicit_name = functions[function_key]
+    if explicit_name:
+        name = (
+            explicit_name.replace("${self:service}", service)
+            .replace("${sls:stage}", stage)
+            .replace("${opt:stage}", stage)
+            .replace("${self:provider.stage}", stage)
+        )
+        if "${" in name:
+            raise HarnessError(
+                f"Unsupported variable in explicit function name: {explicit_name!r}"
+            )
+    else:
+        name = f"{service}-{stage}-{function_key}"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise HarnessError(f"Derived Lambda function name is invalid: {name!r}")
+    return name
 
 
 def serverless_env(allowed_host: str) -> dict[str, str]:
@@ -907,6 +1000,10 @@ def print_access_summary(urls: dict[str, str]) -> None:
             username = "site-owner (check SSM if changed)"
         log(f"  {stage} hello: {url}")
         log(f"  {stage} Admin: {url.rstrip('/')}/admin/")
+        try:
+            log(f"  {stage} Lambda function: {function_name(stage)}")
+        except Exception:
+            pass
         log(f"  {stage} Admin username: {username}")
         log(
             f"  {stage} Admin password: read SSM "
