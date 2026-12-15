@@ -2,7 +2,7 @@
 #
 # The deploy workflow supplies bucket, key, region, encrypt and
 # use_lockfile through -backend-config (see
-# .github/workflows/pipeline.yml), so no real bucket name lives in the
+# .github/workflows/deploy.yml), so no real bucket name lives in the
 # repository. The state bucket is created once, manually, outside the
 # workflow: it must exist before the backend that stores state in it.
 # See "CI/CD Configuration" in README.md for the bootstrap commands

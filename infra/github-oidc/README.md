@@ -1,6 +1,6 @@
 # GitHub OIDC role for the deploy pipeline
 
-The deploy workflow (`.github/workflows/pipeline.yml`) authenticates to
+The deploy workflow (`.github/workflows/deploy.yml`) authenticates to
 AWS with GitHub OIDC: GitHub mints a short-lived token, AWS exchanges it
 for temporary credentials of one IAM role per environment. There is no
 long-lived AWS access key in GitHub secrets, and none should ever be

@@ -190,7 +190,7 @@ this template. Terraform providers are pinned the same way, in
 
 Pull request CI (`.github/workflows/ci.yml`) runs tests, deployment
 checks, Terraform validation and image builds with no AWS credentials.
-The deploy workflow (`.github/workflows/pipeline.yml`) is **manual by
+The deploy workflow (`.github/workflows/deploy.yml`) is **manual by
 default**: merging or pushing never deploys anything. It always runs
 in this order, with no way to skip a step:
 
