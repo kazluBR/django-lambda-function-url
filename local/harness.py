@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import html as html_lib
-import base64
 import http.client
 import json
 import os
@@ -59,10 +58,13 @@ SSM_ANY_REFERENCE_RE = re.compile(r"\$\{ssm:([^}]+)\}")
 # the disposable serverless.yml, the harness log, or the repository.
 RESOLVED_SSM_ENV: dict[str, str] = {}
 
-# 1x1 transparent PNG used for the Admin upload check.
-PNG_1X1 = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="
-)
+# 1x1 ASCII PPM (P3) used for the Admin upload check. Floci's
+# Function URL event handling corrupts binary multipart bodies, so a
+# valid PNG arrives at Django as a corrupted image; an ASCII image
+# survives the emulator's text body handling and Pillow/Django accept
+# it. Binary request bodies through the emulated Function URL are
+# therefore not proven by this check (see local/README.md).
+PPM_1X1 = b"P3\n1 1\n255\n255 0 0\n"
 
 
 class HarnessError(RuntimeError):
@@ -1372,10 +1374,10 @@ def check_stage(stage: str, url: str) -> None:
         f"--{boundary}\r\nContent-Disposition: form-data; "
         f'name="description"\r\n\r\nUploaded by the Floci harness\r\n',
         f"--{boundary}\r\nContent-Disposition: form-data; "
-        f'name="image"; filename="harness-{stage}.png"\r\n'
-        "Content-Type: image/png\r\n\r\n",
+        f'name="image"; filename="harness-{stage}.ppm"\r\n'
+        "Content-Type: image/x-portable-pixmap\r\n\r\n",
     ]
-    payload = "".join(parts).encode() + PNG_1X1 + f"\r\n--{boundary}--\r\n".encode()
+    payload = "".join(parts).encode() + PPM_1X1 + f"\r\n--{boundary}--\r\n".encode()
     log(f"  {stage} Admin image upload POST /admin/app/category/add/")
     status, headers, body = client.request(
         "POST", "/admin/app/category/add/", payload,
@@ -1412,7 +1414,7 @@ def check_stage(stage: str, url: str) -> None:
         "--prefix", "media/categories/", "--output", "json",
     )
     keys = [item["Key"] for item in listing.get("Contents", [])]
-    if not any(key.endswith(".png") for key in keys):
+    if not any(key.endswith(".ppm") for key in keys):
         raise HarnessError(
             f"{stage} upload not found in emulated S3 bucket {bucket}: {keys}"
         )
