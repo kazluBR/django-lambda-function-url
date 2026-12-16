@@ -15,9 +15,11 @@ params:
         - ${ssm:/staging/vpc/lambda-security-group-id}
       subnetIds: ${ssm:/staging/vpc/private-subnets}
     # SQLite database on EFS, mounted at /mnt/db (see infra/staging).
+    # Serverless Framework expects a single object here, not a list;
+    # it wraps it into CloudFormation FileSystemConfigs itself.
     FILE_SYSTEM_CONFIG:
-      - arn: ${ssm:/staging/efs/access-point-arn}
-        localMountPath: /mnt/db
+      arn: ${ssm:/staging/efs/access-point-arn}
+      localMountPath: /mnt/db
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/staging/django/secret-key}
@@ -39,7 +41,9 @@ params:
       securityGroupIds:
         - ${ssm:/production/vpc/lambda-security-group-id}
       subnetIds: ${ssm:/production/vpc/private-subnets}
-    FILE_SYSTEM_CONFIG: []
+    # No FILE_SYSTEM_CONFIG: production uses RDS, not EFS. The
+    # function below defaults the missing param to null, which
+    # omits FileSystemConfigs from the generated template.
     ENVIRONMENT:
       REGION: ${self:provider.region}
       DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
@@ -109,7 +113,7 @@ functions:
         #   allowCredentials: true
         cors: false
       vpc: ${param:VPC}
-      fileSystemConfig: ${param:FILE_SYSTEM_CONFIG}
+      fileSystemConfig: ${param:FILE_SYSTEM_CONFIG, null}
 
 package:
   individually: true
