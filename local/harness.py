@@ -326,6 +326,57 @@ def aws_json(*args: str, sensitive: bool = False) -> dict:
     return json.loads(result.stdout or "{}")
 
 
+def _service_name() -> str:
+    """Plain Serverless service name from the real serverless.yml."""
+    for line in SERVERLESS_FILE.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^service:\s+(.+)$", line)
+        if match:
+            service = _yaml_scalar(match.group(1))
+            if service and "${" not in service:
+                return service
+    raise HarnessError(
+        "Could not read a plain service name from serverless.yml; "
+        "the harness cannot derive the ECR repository names."
+    )
+
+
+def delete_stale_ecr_repositories() -> None:
+    """Delete leftover Serverless ECR repositories in the emulator.
+
+    The ECR registry sidecar keeps its data in a Docker volume that
+    can survive fast cleanup, so a repository from a previous run
+    may still exist when Serverless tries to create it again, and
+    Floci's create-repository is not idempotent ("already exists in
+    the registry"). Deleting the exact repositories Serverless
+    would create (serverless-<service>-<stage>) before deploying
+    makes a plain re-run idempotent. Emulator only: the endpoint is
+    hard-coded loopback and credentials are the fake pair.
+    """
+    service = _service_name()
+    for stage in STAGES:
+        repository = f"serverless-{service}-{stage}"
+        result = run(
+            [
+                "aws", "--endpoint-url", ENDPOINT, "--region", REGION,
+                "ecr", "delete-repository",
+                "--repository-name", repository, "--force",
+                "--output", "json",
+            ],
+            capture=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            log(f"  deleted stale emulated ECR repository {repository}")
+        elif "RepositoryNotFoundException" in (result.stdout or ""):
+            log(f"  no stale emulated ECR repository {repository}")
+        else:
+            detail = "\n".join((result.stdout or "").splitlines()[-10:])
+            raise HarnessError(
+                f"Could not delete stale emulated ECR repository "
+                f"{repository}: {detail}"
+            )
+
+
 def wait_for_floci() -> None:
     log("Waiting for Floci to answer on " + ENDPOINT)
     deadline = time.time() + 180
@@ -1697,6 +1748,71 @@ def _network_attached_names() -> list[str] | None:
     return (inspect.stdout or "").split()
 
 
+def _is_floci_volume_name(name: str) -> bool:
+    """True for volumes the harness may delete automatically.
+
+    Named volumes identifying as Floci/harness-managed, plus
+    anonymous volumes (64-hex names) that were attached to a Floci
+    sidecar. Anything else is unknown and never deleted.
+    """
+    return (
+        name.startswith(("floci-", "floci_", "django-lambda-floci"))
+        or re.fullmatch(r"[0-9a-f]{64}", name) is not None
+    )
+
+
+def _floci_volume_names() -> list[str]:
+    """Leftover Floci-managed named volumes, wherever they are.
+
+    The ECR registry sidecar stores repositories in a volume that
+    survives container removal; without deleting it, a re-run
+    finds the previous run's ECR repository already present.
+    Only clearly Floci/harness-named volumes are returned.
+    """
+    result = run(
+        ["docker", "volume", "ls", "--format", "{{.Name}}"],
+        capture=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    return [
+        name for name in (result.stdout or "").split()
+        if name.startswith(("floci-", "floci_", "django-lambda-floci"))
+    ]
+
+
+def _sidecar_volume_names(sidecars: list[str]) -> list[str]:
+    """Removable volumes attached to the given sidecar containers."""
+    if not sidecars:
+        return []
+    result = run(
+        [
+            "docker", "inspect",
+            "--format",
+            "{{range .Mounts}}{{if eq .Type \"volume\"}}"
+            "{{.Name}} {{end}}{{end}}",
+            *sidecars,
+        ],
+        capture=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    return [
+        name for name in (result.stdout or "").split()
+        if _is_floci_volume_name(name)
+    ]
+
+
+def _remove_floci_volumes(names: list[str]) -> None:
+    removable = sorted(set(names))
+    if not removable:
+        return
+    log("Removing Floci sidecar volumes: " + ", ".join(removable))
+    run(["docker", "volume", "rm", "-f", *removable], check=False)
+
+
 def cleanup_compose_network() -> list[str]:
     """Remove the harness Compose project, network, and sidecars.
 
@@ -1715,6 +1831,7 @@ def cleanup_compose_network() -> list[str]:
         attached = _network_attached_names()
         sidecars = _floci_sidecar_names()
         if attached is None and not sidecars:
+            _remove_floci_volumes(_floci_volume_names())
             return failures
         unknown = [
             name for name in (attached or [])
@@ -1732,7 +1849,11 @@ def cleanup_compose_network() -> list[str]:
                 "Removing Floci sidecar containers: "
                 + ", ".join(sidecars)
             )
-            run(["docker", "rm", "-f", *sidecars], check=False)
+            volumes = _sidecar_volume_names(sidecars)
+            # -v drops anonymous volumes with the containers; named
+            # Floci volumes are removed explicitly right after.
+            run(["docker", "rm", "-fv", *sidecars], check=False)
+            _remove_floci_volumes(volumes)
         if attached is not None:
             run(
                 ["docker", "network", "rm", HARNESS_NETWORK],
@@ -1741,6 +1862,7 @@ def cleanup_compose_network() -> list[str]:
             )
         if attempt < 2:
             time.sleep(2)
+    _remove_floci_volumes(_floci_volume_names())
     if _network_attached_names() is not None or _floci_sidecar_names():
         failures.append(
             f"docker compose down left network {HARNESS_NETWORK} or "
@@ -1796,7 +1918,7 @@ def previous_environment_present() -> bool:
         return True
     if _network_attached_names() is not None:
         return True
-    return bool(_floci_sidecar_names())
+    return bool(_floci_sidecar_names() or _floci_volume_names())
 
 
 def teardown(state: dict, full: bool = False) -> None:
@@ -1874,6 +1996,7 @@ def run_harness(keep: bool = True) -> None:
     try:
         compose("up", "-d", "floci")
         wait_for_floci()
+        delete_stale_ecr_repositories()
         prepare_copies()
         for stage in STAGES:
             log(f"Terraform apply ({stage}) against Floci")

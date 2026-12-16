@@ -345,7 +345,7 @@ emulator setup.
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container (Floci proxies RDS on a 7001-7099 port, not 5432, so the harness advertises the Compose hostname `floci` as the RDS endpoint host, discovers the proxy port from `DescribeDBInstances`, and injects it as `DB_PORT` into the disposable copy only) | SQLite-on-EFS locking under real parallel traffic, production database performance, or real RDS endpoint/port behavior (a real RDS endpoint serves 5432; the proxy port is emulator-only) |
 | Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends an ASCII PPM image because Floci's Function URL event handling corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so the upload check deliberately uses an ASCII image; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files (the production browser proxy rewrites emulated CloudFront URLs and serves the bucket objects locally for manual testing; that proves the objects are in emulated S3, not that CloudFront would deliver them), or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
-| Fast cleanup removes the disposable emulator environment (Compose project and volumes, Floci sidecars, harness network, `local/.work` except the log), so re-runs start clean without manual teardown | The Serverless remove / Terraform destroy path, unless you run `-FullTeardown` / `--full-teardown`: default cleanup deliberately skips destroy because the emulator state is disposable and destroy has hung inside Floci |
+| Fast cleanup removes the disposable emulator environment (Compose project and volumes, Floci sidecars and their volumes, harness network, `local/.work` except the log; a re-run also deletes any leftover `serverless-<service>-<stage>` ECR repositories in the emulator before deploying, because the ECR registry sidecar data can outlive cleanup and Floci create-repository is not idempotent), so re-runs start clean without manual teardown | The Serverless remove / Terraform destroy path, unless you run `-FullTeardown` / `--full-teardown`: default cleanup deliberately skips destroy because the emulator state is disposable and destroy has hung inside Floci |
 
 Treat a green harness run as strong local evidence that the template
 wiring is coherent, not as a substitute for one real deploy in a
@@ -435,6 +435,19 @@ sandbox account before relying on it.
   `/media/` from the emulated S3 bucket. `collectstatic` having
   passed means the objects are in the bucket; CloudFront delivery
   itself is still only proven by a real deploy.
+- **`The repository with name 'serverless-...-staging' already
+  exists in the registry`** on a plain re-run — an old harness
+  version left the ECR registry sidecar volume behind during fast
+  cleanup, so the previous run's repository was still there when
+  Serverless tried to create it again, and Floci does not treat
+  that as a no-op. Update and re-run: fast cleanup now removes
+  Floci sidecar volumes, and every run deletes leftover
+  `serverless-<service>-<stage>` ECR repositories in the emulator
+  before deploying. Immediate workaround on an old version: remove
+  the registry sidecar and its volume by hand
+  (`docker rm -fv floci-aws-ecr-registry`), or delete the
+  repository through the AWS CLI against `http://127.0.0.1:4566`
+  with the fake credentials, then re-run.
 - **Browser proxy port already in use (8000/8001)** — the harness
   warns and continues without that stage's browser proxy; free the
   port and re-run, or use the curl examples above.
