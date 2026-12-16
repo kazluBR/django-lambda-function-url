@@ -65,6 +65,14 @@ services:
     environment:
       FLOCI_FUNCTION_HOST: ${FLOCI_BROWSER_STAGING_HOST:-placeholder.invalid}
       FLOCI_PROXY_LISTEN_PORT: "8000"
+      # Staging media previews are signed S3 URLs against the
+      # emulator endpoint host (floci:4566), which a browser cannot
+      # resolve. The harness passes the staging bucket (read from
+      # emulated SSM) so this proxy can rewrite those URLs to
+      # loopback paths and serve /media/ from emulated S3. Staging
+      # statics stay on WhiteNoise, so /static/ is not served here.
+      FLOCI_STATIC_BUCKET: ${FLOCI_BROWSER_STAGING_BUCKET:-}
+      FLOCI_PROXY_BUCKET_PREFIXES: "/media/"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -86,6 +94,7 @@ services:
       # HTML and serve /static/ and /media/ from emulated S3.
       # Manual testing only; CloudFront delivery is not proven.
       FLOCI_STATIC_BUCKET: ${FLOCI_BROWSER_PRODUCTION_BUCKET:-}
+      FLOCI_PROXY_BUCKET_PREFIXES: "/static/,/media/"
       FLOCI_CLOUDFRONT_HOST: ${FLOCI_BROWSER_PRODUCTION_CLOUDFRONT_HOST:-}
     ports:
       - "127.0.0.1:8001:8001"

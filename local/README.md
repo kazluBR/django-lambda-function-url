@@ -168,8 +168,15 @@ and `/media/` objects straight from the emulated S3 bucket. That
 keeps the production Admin styled and uploaded media visible in
 the browser. It is a manual-testing convenience only: CloudFront
 delivery and caching are not proven by the harness, only by a
-real deploy. Staging needs none of this; its statics come from
-WhiteNoise inside the function.
+real deploy. Staging statics come from WhiteNoise inside the
+function, but staging media previews are signed S3 URLs against
+the emulator endpoint host (`http://floci:4566/...`), which a
+browser cannot resolve, so the staging proxy likewise rewrites
+those signed media URLs in HTML to loopback paths (signed query
+stripped) and serves `/media/` from the emulated bucket. The
+preview then renders through the proxy; that proves the object
+is in emulated S3, not that a signed URL host would resolve
+outside the Compose network.
 
 Manual image uploads through the browser work for real PNG/JPG
 files, through a harness-only transport workaround: Floci corrupts
@@ -358,7 +365,7 @@ emulator setup.
 | Terraform-created SSM parameters exist with the expected names and types, the harness reads them from emulated SSM, and Serverless, redirected to the emulator by the harness-only plugin in the disposable copy, builds and pushes both container images to emulated ECR and deploys both functions with Function URLs using those values | Serverless Framework's own `${ssm:...}` variable resolver: the harness deliberately bypasses it in the emulator because v3 does not redirect it to a custom endpoint, so that resolver is only proven by a real deploy. Also not proven: real ECR/Lambda image pull behavior, cold starts, or Lambda service limits and quotas |
 | The container entry point answers HTTP through a Function URL, runs allowlisted management commands, and Django boots with the injected environment | Public Function URL behavior: TLS, the real `*.lambda-url.*.on.aws` host, AWS-side request handling, and real path preservation (Floci strips the trailing slash from event paths, so the disposable copy restores it with a harness-only wrapper; that does not prove a real Function URL preserves paths, only that Django behaves once the path is intact) |
 | Migrations run against staging SQLite on the emulated EFS mount and production PostgreSQL in a container (Floci proxies RDS on a 7001-7099 port, not 5432, so the harness advertises the Compose hostname `floci` as the RDS endpoint host, discovers the proxy port from `DescribeDBInstances`, and injects it as `DB_PORT` into the disposable copy only) | SQLite-on-EFS locking under real parallel traffic, production database performance, or real RDS endpoint/port behavior (a real RDS endpoint serves 5432; the proxy port is emulator-only) |
-| Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends a binary PNG whose file part travels base64-encoded (marked `X-Floci-Base64`) from the harness client and browser proxy, reconstructed by the disposable-copy entry point because Floci corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so binary transport is simulated by the proxy/harness marking plus wrapper reconstruction, and direct binary curl to Floci is still corrupted; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files (the production browser proxy rewrites emulated CloudFront URLs and serves the bucket objects locally for manual testing; that proves the objects are in emulated S3, not that CloudFront would deliver them), or S3 behavior beyond the emulator's implementation |
+| Admin login works with the Terraform-generated superuser, and an image upload through the Admin lands in emulated S3 (the disposable copy pins the function environment to the reachable emulator endpoint `http://floci:4566` with fake credentials and path-style S3 addressing, because `127.0.0.1` inside a Lambda container is the container itself; production `collectstatic` uses the same copy-only path). The upload check sends a binary PNG whose file part travels base64-encoded (marked `X-Floci-Base64`) from the harness client and browser proxy, reconstructed by the disposable-copy entry point because Floci corrupts binary multipart bodies; the object listing in emulated S3 remains the decisive proof | Binary request bodies through a Function URL (the emulated one corrupts them, so binary transport is simulated by the proxy/harness marking plus wrapper reconstruction, and direct binary curl to Floci is still corrupted; a real Function URL base64-preserves binary bodies, but that is only proven by a real deploy), real IAM policy enforcement or execution-role credential behavior, CloudFront delivery and caching of static/media files (the browser proxies rewrite emulated CloudFront URLs (production) and signed emulator-endpoint media URLs (staging) and serve the bucket objects locally for manual testing; that proves the objects are in emulated S3, not that CloudFront or a signed URL host would deliver them to a browser), or S3 behavior beyond the emulator's implementation |
 | The two-step `ALLOWED_HOSTS` first-deploy flow works as documented | Costs, deploy time, or behavior in a real AWS account; a real first deploy is still the deciding test |
 | Fast cleanup removes the disposable emulator environment (Compose project and volumes, Floci sidecars and their volumes, harness network, `local/.work` except the log; a re-run also deletes any leftover `serverless-<service>-<stage>` ECR repositories in the emulator before deploying, because the ECR registry sidecar data can outlive cleanup and Floci create-repository is not idempotent), so re-runs start clean without manual teardown | The Serverless remove / Terraform destroy path, unless you run `-FullTeardown` / `--full-teardown`: default cleanup deliberately skips destroy because the emulator state is disposable and destroy has hung inside Floci |
 
@@ -453,6 +460,14 @@ sandbox account before relying on it.
   `/media/` from the emulated S3 bucket. `collectstatic` having
   passed means the objects are in the bucket; CloudFront delivery
   itself is still only proven by a real deploy.
+- **Staging media preview broken, image `src` pointing at
+  `http://floci:4566/...` with a signed query** — an old harness
+  version let staging's signed S3 media URLs reach the browser;
+  `floci` only resolves on the Compose network. Update and
+  re-run: the staging browser proxy now rewrites those URLs to
+  `127.0.0.1:8000/media/...` paths and serves them from the
+  emulated bucket, so previews render. Uploads were already
+  landing in S3; only the preview URL was unreachable.
 - **`The repository with name 'serverless-...-staging' already
   exists in the registry`** on a plain re-run — an old harness
   version left the ECR registry sidecar volume behind during fast

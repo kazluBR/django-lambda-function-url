@@ -19,7 +19,11 @@ host) rewrites those URLs in HTML responses to loopback paths and
 serves /static/ and /media/ objects straight from the emulated S3
 bucket. That keeps the manual Admin styled and media visible; it
 does not prove CloudFront delivery, which only a real deploy does.
-Staging serves statics through WhiteNoise and needs none of this.
+Staging statics come from WhiteNoise, but its media storage signs
+S3 URLs against the emulator endpoint (http://floci:4566/...),
+whose host only resolves on the Compose network, so the staging
+proxy rewrites those signed media URLs to loopback paths (query
+stripped) and serves /media/ from the emulated bucket the same way.
 
 Floci also corrupts binary multipart bodies in the Function URL
 event, so this proxy base64-encodes each file part (marked with an
@@ -48,10 +52,19 @@ TARGET_HOST_HEADER = os.environ.get("FLOCI_FUNCTION_HOST", "")
 TARGET_CONNECT_HOST = os.environ.get("FLOCI_PROXY_TARGET_HOST", "floci")
 TARGET_CONNECT_PORT = int(os.environ.get("FLOCI_PROXY_TARGET_PORT", "4566"))
 LISTEN_PORT = int(os.environ.get("FLOCI_PROXY_LISTEN_PORT", "8000"))
-# Production only: emulated S3 bucket holding static/media objects
-# and the emulated CloudFront host Django puts in STATIC_URL and
-# MEDIA_URL. Empty in staging (WhiteNoise statics).
+# Emulated S3 bucket holding the objects this proxy serves from
+# the bucket instead of forwarding to the Function URL, and which
+# path prefixes it serves that way: production serves /static/ and
+# /media/ (CloudFront URLs), staging only /media/ (signed emulator
+# endpoint URLs; its statics stay on WhiteNoise). CLOUDFRONT_HOST is
+# production only: the emulated CloudFront host Django puts in
+# STATIC_URL and MEDIA_URL there.
 STATIC_BUCKET = os.environ.get("FLOCI_STATIC_BUCKET", "")
+BUCKET_PREFIXES = tuple(
+    prefix for prefix in
+    os.environ.get("FLOCI_PROXY_BUCKET_PREFIXES", "").split(",")
+    if prefix
+)
 CLOUDFRONT_HOST = os.environ.get("FLOCI_CLOUDFRONT_HOST", "").strip("/")
 
 BASE64_PART_HEADER = b"X-Floci-Base64: 1"
@@ -214,7 +227,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             lowered = name.lower()
             if lowered in HOP_BY_HOP or lowered in {"host", "content-length"}:
                 continue
-            if lowered == "accept-encoding" and CLOUDFRONT_HOST:
+            if lowered == "accept-encoding" and STATIC_BUCKET:
                 # HTML is rewritten below, so ask for identity
                 # encoding instead of decoding gzip to patch URLs.
                 continue
@@ -247,7 +260,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         finally:
             connection.close()
 
-        payload = self._rewrite_cloudfront_urls(response, payload)
+        payload = self._rewrite_asset_urls(response, payload)
         self.send_response(response.status, response.reason)
         for name, value in response.getheaders():
             lowered = name.lower()
@@ -262,16 +275,17 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(payload)
 
     def _serve_bucket_object(self) -> bool:
-        """Serve /static/ and /media/ from the emulated S3 bucket.
+        """Serve bucket prefixes from the emulated S3 bucket.
 
-        Production only (STATIC_BUCKET set by the harness). Returns
-        True when the request was handled here instead of forwarded
-        to the Function URL.
+        Production serves /static/ and /media/, staging only
+        /media/ (BUCKET_PREFIXES set by Compose). Returns True when
+        the request was handled here instead of forwarded to the
+        Function URL.
         """
         if not STATIC_BUCKET or self.command not in {"GET", "HEAD"}:
             return False
         parsed = urllib.parse.urlparse(self.path)
-        if not parsed.path.startswith(("/static/", "/media/")):
+        if not parsed.path.startswith(BUCKET_PREFIXES):
             return False
         key_path = f"/{STATIC_BUCKET}{parsed.path}"
         headers = _s3_authorization(self.command, key_path)
@@ -307,21 +321,39 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(payload)
         return True
 
-    def _rewrite_cloudfront_urls(
+    def _rewrite_asset_urls(
         self, response: http.client.HTTPResponse, payload: bytes
     ) -> bytes:
-        """Point emulated CloudFront static/media URLs at this proxy."""
-        if not CLOUDFRONT_HOST:
+        """Point emulated static/media URLs at this proxy.
+
+        Production HTML carries emulated CloudFront URLs; staging
+        media previews carry signed S3 URLs against the emulator
+        endpoint host (floci:4566), which a browser cannot resolve.
+        Both become loopback paths this proxy serves from the
+        bucket; the signed query is stripped because the proxy
+        signs its own bucket request.
+        """
+        if not STATIC_BUCKET:
             return payload
         content_type = (response.getheader("Content-Type") or "").lower()
         if "text/html" not in content_type:
             return payload
         text = payload.decode("utf-8", errors="replace")
-        for prefix in ("/static/", "/media/"):
-            for scheme in ("https://", "http://", "//"):
-                text = text.replace(
-                    f"{scheme}{CLOUDFRONT_HOST}{prefix}", prefix
-                )
+        if CLOUDFRONT_HOST:
+            for prefix in ("/static/", "/media/"):
+                for scheme in ("https://", "http://", "//"):
+                    text = text.replace(
+                        f"{scheme}{CLOUDFRONT_HOST}{prefix}", prefix
+                    )
+        signed = re.compile(
+            r"(?:https?:)?//"
+            + re.escape(TARGET_CONNECT_HOST)
+            + rf":{TARGET_CONNECT_PORT}/"
+            + re.escape(STATIC_BUCKET)
+            + r"(/(?:static|media)/[^\s\"'<>?)]+)"
+            + r"(?:\?[^\s\"'<>)]*)?"
+        )
+        text = signed.sub(r"\1", text)
         return text.encode("utf-8")
 
     def _rewrite_location(self, value: str) -> str:

@@ -968,6 +968,23 @@ def start_browser_proxy(stage: str, host: str) -> None:
         return
     env_name = f"FLOCI_BROWSER_{stage.upper()}_HOST"
     extra_env = {env_name: host}
+    if stage == "staging":
+        # Staging media previews are signed S3 URLs against the
+        # emulator endpoint host (floci:4566), which a browser
+        # cannot resolve, so the staging proxy also needs the
+        # bucket to rewrite those URLs and serve /media/ from
+        # emulated S3. Best effort like the proxy itself: without
+        # it uploads still work, previews just do not render.
+        try:
+            extra_env["FLOCI_BROWSER_STAGING_BUCKET"] = ssm_value(
+                "/staging/bucket/db"
+            )
+        except Exception as error:
+            log(
+                "  WARNING: could not read staging bucket from "
+                "emulated SSM; browser media previews may not "
+                f"load: {type(error).__name__}: {safe_text(error)}"
+            )
     if stage == "production":
         # Production STATIC_URL/MEDIA_URL point at the emulated
         # CloudFront domain, which serves nothing locally, so the
