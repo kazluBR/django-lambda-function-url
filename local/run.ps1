@@ -25,12 +25,21 @@
   Serverless remove and Terraform destroy, then fast cleanup.
   Proves the destroy path; slower, and the emulator destroy has
   hung before, so it is opt-in.
+
+.EXAMPLE
+  .\local\run.ps1 -AdminPassword staging
+  Prints the staging Admin username/password from emulated SSM
+  (and copies the password to the clipboard). Emulator only;
+  does not start or clean anything. Use production for the other
+  stage.
 #>
 param(
     [switch]$Keep,
     [switch]$NoKeep,
     [switch]$Teardown,
-    [switch]$FullTeardown
+    [switch]$FullTeardown,
+    [ValidateSet("staging", "production")]
+    [string]$AdminPassword
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,12 +73,17 @@ if (($Teardown -or $FullTeardown) -and ($Keep -or $NoKeep)) {
     Write-HarnessFailure "-Keep/-NoKeep do not combine with teardown."
     exit 1
 }
+if ($AdminPassword -and ($Keep -or $NoKeep -or $Teardown -or $FullTeardown)) {
+    Write-HarnessFailure "-AdminPassword does not combine with other modes."
+    exit 1
+}
 
 $arguments = @($harness)
 if ($Keep) { $arguments += "--keep" }
 if ($NoKeep) { $arguments += "--no-keep" }
 if ($Teardown) { $arguments += "--teardown" }
 if ($FullTeardown) { $arguments += "--full-teardown" }
+if ($AdminPassword) { $arguments += @("--admin-password", $AdminPassword) }
 
 & $python.Source @arguments
 exit $LASTEXITCODE

@@ -6,6 +6,9 @@
 #   ./local/run.sh --teardown       fast-clean a previous kept run
 #   ./local/run.sh --full-teardown  sls remove + terraform destroy,
 #                                   then fast cleanup (opt-in)
+#   ./local/run.sh --admin-password staging
+#                                   print Admin credentials from
+#                                   emulated SSM and exit
 # A plain re-run fast-cleans the previous environment first.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

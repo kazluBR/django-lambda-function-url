@@ -20,16 +20,27 @@ serves /static/ and /media/ objects straight from the emulated S3
 bucket. That keeps the manual Admin styled and media visible; it
 does not prove CloudFront delivery, which only a real deploy does.
 Staging serves statics through WhiteNoise and needs none of this.
+
+Floci also corrupts binary multipart bodies in the Function URL
+event, so this proxy base64-encodes each file part (marked with an
+``X-Floci-Base64: 1`` part header) before forwarding; the harness
+entry-point wrapper in the disposable app copy decodes it back to
+the original bytes before Django sees the request. That makes real
+PNG/JPG Admin uploads work through the browser proxy. It simulates
+binary transport only: Floci's own binary handling stays unproven,
+and a direct binary curl to Floci is still corrupted.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime
 import hashlib
 import hmac
 import http.client
 import http.server
 import os
+import re
 import sys
 import urllib.parse
 
@@ -43,6 +54,11 @@ LISTEN_PORT = int(os.environ.get("FLOCI_PROXY_LISTEN_PORT", "8000"))
 STATIC_BUCKET = os.environ.get("FLOCI_STATIC_BUCKET", "")
 CLOUDFRONT_HOST = os.environ.get("FLOCI_CLOUDFRONT_HOST", "").strip("/")
 
+BASE64_PART_HEADER = b"X-Floci-Base64: 1"
+# Lambda synchronous payloads cap at 6 MB and base64 expands file
+# parts by a third, so keep the original multipart body below this.
+MAX_MULTIPART_BODY = 4_500_000
+
 HOP_BY_HOP = {
     "connection",
     "keep-alive",
@@ -54,6 +70,53 @@ HOP_BY_HOP = {
     "upgrade",
 }
 
+def _multipart_boundary(content_type: str) -> bytes | None:
+    for parameter in content_type.split(";")[1:]:
+        name, separator, value = parameter.partition("=")
+        if separator and name.strip().lower() == "boundary":
+            boundary = value.strip().strip('"')
+            return boundary.encode("ascii", "ignore") or None
+    return None
+
+
+def encode_multipart_file_parts(body: bytes, content_type: str) -> bytes:
+    """Base64-encode file parts so Floci text handling preserves them.
+
+    Non-file fields and part order/headers stay byte-identical; each
+    encoded file part gains an ``X-Floci-Base64: 1`` header that the
+    disposable-copy entry point uses to reconstruct the original
+    body. Unparseable bodies are returned unchanged.
+    """
+    boundary = _multipart_boundary(content_type)
+    if not boundary or len(body) > MAX_MULTIPART_BODY:
+        return body
+    delimiter = b"--" + boundary
+    segments = body.split(delimiter)
+    if len(segments) < 3 or not segments[-1].startswith(b"--"):
+        return body
+    changed = False
+    for index in range(1, len(segments) - 1):
+        segment = segments[index]
+        if not segment.startswith(b"\r\n") or not segment.endswith(b"\r\n"):
+            return body
+        inner = segment[2:-2]
+        header_end = inner.find(b"\r\n\r\n")
+        if header_end < 0:
+            continue
+        headers, content = inner[:header_end], inner[header_end + 4:]
+        filename = re.search(
+            rb'filename\*?=(?:"([^"]*)"|([^;\r\n]*))', headers, re.I
+        )
+        if not filename or not (filename.group(1) or filename.group(2)):
+            continue
+        if BASE64_PART_HEADER.lower() in headers.lower():
+            continue
+        segments[index] = (
+            b"\r\n" + headers + b"\r\n" + BASE64_PART_HEADER
+            + b"\r\n\r\n" + base64.b64encode(content) + b"\r\n"
+        )
+        changed = True
+    return delimiter.join(segments) if changed else body
 
 
 def _s3_authorization(method: str, path: str) -> dict[str, str]:
@@ -135,6 +198,16 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(502, "FLOCI_FUNCTION_HOST is not configured")
             return
         body = self._read_body()
+        content_type = self.headers.get("Content-Type") or ""
+        if content_type.lower().startswith("multipart/form-data"):
+            if len(body) > MAX_MULTIPART_BODY:
+                self.send_error(
+                    413,
+                    "Multipart body too large for the emulated "
+                    "Function URL (base64 transport limit)",
+                )
+                return
+            body = encode_multipart_file_parts(body, content_type)
         emulated_origin = f"https://{TARGET_HOST_HEADER}"
         headers: dict[str, str] = {}
         for name, value in self.headers.items():
