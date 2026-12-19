@@ -45,8 +45,11 @@ One run:
    previous environment first, `-Teardown` / `--teardown`
    fast-cleans without running, and `-NoKeep` / `--no-keep`
    fast-cleans at the end of the run. `-FullTeardown` /
-   `--full-teardown` additionally runs `sls remove` and
-   `terraform destroy` before the fast cleanup; that destroy path
+   `--full-teardown` additionally runs `sls remove`, empties each
+   stage bucket (uploaded media in both stages, collectstatic
+   output in production) and runs `terraform destroy` before the
+   fast cleanup, so a non-empty bucket cannot block the destroy
+   with `BucketNotEmpty`; that destroy path
    is opt-in because it is slow and has hung inside the emulator
    (a data-source read and a subnet destroy, each around ten
    minutes), while the emulator state it destroys is disposable
@@ -434,6 +437,14 @@ sandbox account before relying on it.
   Floci could not start. Update and re-run: the range is no longer
   published, because only the Lambda container needs it, over the
   Compose network as `floci:<proxy-port>`.
+- **`BucketNotEmpty` during `-FullTeardown`** — an old harness
+  version ran `terraform destroy` while uploaded media (and, in
+  production, collectstatic output) still lived in the stage
+  bucket, and S3 refuses to delete a non-empty bucket. Update and
+  retry `-FullTeardown`: the harness now empties each stage bucket
+  in the emulator before destroying that stage. The real template
+  deliberately has no `force_destroy`, so a real destroy still
+  refuses to silently delete real objects.
 - **Teardown hangs for ~10 minutes** (for example
   `aws_subnet... Still destroying`) — that is the full destroy path
   hanging inside the emulator. Interrupt it (Ctrl+C; the state is
