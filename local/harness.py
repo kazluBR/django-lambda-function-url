@@ -17,7 +17,9 @@ default. A new run fast-cleans any previous disposable environment
 first (Compose down, Floci sidecars, local/.work), so re-running
 needs no manual teardown. Pass --no-keep for that same fast cleanup
 at the end, --teardown to fast-clean a kept run, or --full-teardown
-to also prove the Serverless remove and Terraform destroy path.
+to also prove the Serverless remove and Terraform destroy path
+(emptying each stage bucket first, so uploaded media and
+collectstatic output cannot block the destroy).
 See local/README.md for what this proves and what it does not prove.
 """
 
@@ -43,6 +45,13 @@ FAKE_ACCESS_KEY = "test"
 FAKE_SECRET_KEY = "test"
 REGION = "us-east-1"
 STAGES = ("staging", "production")
+# Emulated SSM parameter holding each stage bucket name. The
+# parameter is a Terraform resource of the same stage, so it must
+# be read before that stage is destroyed.
+STAGE_BUCKET_PARAMETERS = {
+    "staging": "/staging/bucket/db",
+    "production": "/production/bucket/storage",
+}
 FLOCI_IMAGE = "floci/floci:2.6.0"
 SERVERLESS_LOCALSTACK_VERSION = "1.4.0"
 BROWSER_PORTS = {"staging": 8000, "production": 8001}
@@ -976,9 +985,7 @@ def start_browser_proxy(stage: str, host: str) -> None:
         # emulated S3. Best effort like the proxy itself: without
         # it uploads still work, previews just do not render.
         try:
-            extra_env["FLOCI_BROWSER_STAGING_BUCKET"] = ssm_value(
-                "/staging/bucket/db"
-            )
+            extra_env["FLOCI_BROWSER_STAGING_BUCKET"] = ssm_value(STAGE_BUCKET_PARAMETERS["staging"])
         except Exception as error:
             log(
                 "  WARNING: could not read staging bucket from "
@@ -993,9 +1000,7 @@ def start_browser_proxy(stage: str, host: str) -> None:
         # emulated S3. Best effort like the proxy itself: without
         # them the Admin still works, just unstyled.
         try:
-            extra_env["FLOCI_BROWSER_PRODUCTION_BUCKET"] = ssm_value(
-                "/production/bucket/storage"
-            )
+            extra_env["FLOCI_BROWSER_PRODUCTION_BUCKET"] = ssm_value(STAGE_BUCKET_PARAMETERS["production"])
             extra_env["FLOCI_BROWSER_PRODUCTION_CLOUDFRONT_HOST"] = (
                 ssm_value("/production/cloudfront/url").strip("/")
             )
@@ -1812,9 +1817,7 @@ def check_stage(stage: str, url: str) -> None:
         )
     log("  Admin image upload accepted")
 
-    bucket_parameter = (
-        "/staging/bucket/db" if stage == "staging" else "/production/bucket/storage"
-    )
+    bucket_parameter = STAGE_BUCKET_PARAMETERS[stage]
     log(f"  reading {stage} upload bucket from emulated SSM")
     bucket = ssm_value(bucket_parameter)
     listing = aws_json(
@@ -2161,6 +2164,85 @@ def previous_environment_present() -> bool:
     return bool(_floci_sidecar_names() or _floci_volume_names())
 
 
+
+def empty_stage_bucket(stage: str) -> int:
+    """Delete every object in a stage bucket in the emulator.
+
+    Uploaded media (both stages) and collectstatic output
+    (production) live in the Terraform-managed bucket, and S3
+    refuses to delete a non-empty bucket (BucketNotEmpty), which
+    made --full-teardown fail at terraform destroy. Emptying here,
+    in the harness only, keeps the real template free of
+    force_destroy, which would silently delete real objects on a
+    real destroy. The template buckets have no versioning, so
+    deleting current objects is enough. Returns the object count.
+    """
+    try:
+        bucket = ssm_value(STAGE_BUCKET_PARAMETERS[stage])
+    except HarnessError as error:
+        if "ParameterNotFound" in str(error):
+            log(
+                f"  {stage} bucket parameter already absent; "
+                "assuming a previous destroy removed it"
+            )
+            return 0
+        raise
+    log(f"  emptying {stage} bucket {bucket} before terraform destroy")
+    deleted = 0
+    token = None
+    while True:
+        args = [
+            "s3api", "list-objects-v2", "--bucket", bucket,
+            "--max-keys", "1000", "--output", "json",
+        ]
+        if token:
+            args += ["--continuation-token", token]
+        try:
+            listing = aws_json(*args)
+        except HarnessError as error:
+            if "NoSuchBucket" in str(error):
+                log(f"  {stage} bucket {bucket} already absent")
+                return deleted
+            raise
+        keys = [item["Key"] for item in listing.get("Contents", [])]
+        if keys:
+            payload = WORK / f"delete-objects-{stage}.json"
+            WORK.mkdir(parents=True, exist_ok=True)
+            payload.write_text(
+                json.dumps(
+                    {
+                        "Objects": [{"Key": key} for key in keys],
+                        "Quiet": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            try:
+                result = aws_json(
+                    "s3api", "delete-objects", "--bucket", bucket,
+                    "--delete", f"file://{payload}", "--output", "json",
+                )
+            finally:
+                payload.unlink(missing_ok=True)
+            errors = result.get("Errors", [])
+            if errors:
+                raise HarnessError(
+                    f"Could not empty {stage} bucket {bucket}: "
+                    f"{errors[:5]}"
+                )
+            deleted += len(keys)
+        if not listing.get("IsTruncated"):
+            break
+        token = listing.get("NextContinuationToken")
+        if not token:
+            raise HarnessError(
+                f"Truncated listing of {stage} bucket {bucket} "
+                "without a continuation token."
+            )
+    log(f"  emptied {stage} bucket {bucket}: {deleted} object(s) deleted")
+    return deleted
+
+
 def teardown(state: dict, full: bool = False) -> None:
     if not full:
         fast_cleanup()
@@ -2198,6 +2280,10 @@ def teardown(state: dict, full: bool = False) -> None:
         except HarnessError as error:
             failures.append(f"{type(error).__name__}: {safe_text(error)}")
     for stage in reversed(state.get("applied", [])):
+        try:
+            empty_stage_bucket(stage)
+        except HarnessError as error:
+            failures.append(f"{type(error).__name__}: {safe_text(error)}")
         try:
             terraform(stage, "destroy", "-auto-approve")
         except HarnessError as error:
