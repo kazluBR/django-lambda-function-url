@@ -233,6 +233,9 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
         if not key.startswith(("AWS_", "FLOCI_SSM_", "LOCALSTACK_"))
         and key
         not in {
+            # A host exported in the developer shell must not leak
+            # into the deploy: the wildcard alone has to suffice.
+            "DJANGO_ALLOWED_HOST",
             "TF_VAR_aws_profile",
             "EDGE_PORT",
             "USE_SSL",
@@ -780,10 +783,10 @@ def patch_serverless_copy() -> None:
         "      AWS_CONFIG_FILE: /var/task/floci-aws-config\n"
     )
     text = text.replace(region_anchor, region_anchor + emulator_env)
-    # ALLOWED_HOSTS needs no patch: serverless.yml already reads
-    # DJANGO_ALLOWED_HOST from the environment, so the harness
-    # discovers the Function URL host after the first deploy and
-    # redeploys with it, mirroring the documented two-step flow.
+    # ALLOWED_HOSTS needs no patch and no host is injected: the
+    # settings carry the regional Function URL wildcard, so the
+    # single deploy below must already serve traffic, exactly like
+    # the first real deploy. That is part of what the harness proves.
     path.write_text(text, encoding="utf-8")
 
 
@@ -1370,18 +1373,16 @@ def function_name(stage: str, serverless_file: Path | None = None) -> str:
     return name
 
 
-def serverless_env(allowed_host: str) -> dict[str, str]:
+def serverless_env() -> dict[str, str]:
+    # Deliberately no DJANGO_ALLOWED_HOST: the regional wildcard in
+    # the settings must cover the emulated Function URL host on the
+    # first and only deploy, mirroring the real first deploy.
     extra_env = dict(RESOLVED_SSM_ENV)
-    extra_env.update(
-        {
-            "DJANGO_ALLOWED_HOST": allowed_host,
-            "DJANGO_SUPERUSER_EMAIL": "local-harness@example.invalid",
-        }
-    )
+    extra_env["DJANGO_SUPERUSER_EMAIL"] = "local-harness@example.invalid"
     return extra_env
 
 
-def verify_serverless_redirect(stage: str, allowed_host: str) -> None:
+def verify_serverless_redirect(stage: str) -> None:
     """Prove the plugin armed before deploy/remove/package can call AWS.
 
     `sls print` loads the configuration and plugins without deploying.
@@ -1391,7 +1392,7 @@ def verify_serverless_redirect(stage: str, allowed_host: str) -> None:
     result = run(
         ["npx", "sls", "print", "--stage", stage],
         cwd=APP_COPY,
-        extra_env=serverless_env(allowed_host),
+        extra_env=serverless_env(),
         capture=True,
         sensitive=True,
         check=False,
@@ -1413,16 +1414,15 @@ def verify_serverless_redirect(stage: str, allowed_host: str) -> None:
 def sls(
     stage: str,
     *args: str,
-    allowed_host: str = "placeholder.invalid",
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     ensure_ssm_env()
     assert_serverless_copy_safe()
-    verify_serverless_redirect(stage, allowed_host)
+    verify_serverless_redirect(stage)
     return run(
         ["npx", "sls", *args, "--stage", stage],
         cwd=APP_COPY,
-        extra_env=serverless_env(allowed_host),
+        extra_env=serverless_env(),
         check=check,
     )
 
@@ -2337,7 +2337,7 @@ def run_harness(keep: bool = True) -> None:
         run(["npm", "ci"], cwd=APP_COPY)
         install_serverless_localstack()
         for stage in STAGES:
-            log(f"Deploying {stage} container function (first pass)")
+            log(f"Deploying {stage} container function (single deploy)")
             if stage not in state["deployed"]:
                 # Record intent first so a partial deploy is removed.
                 state["deployed"].append(stage)
@@ -2348,8 +2348,22 @@ def run_harness(keep: bool = True) -> None:
             host = urllib.parse.urlparse(url).hostname or ""
             if not host:
                 raise HarnessError(f"Could not parse Function URL host: {url}")
-            log(f"Redeploying {stage} with ALLOWED_HOSTS={host}")
-            sls(stage, "deploy", allowed_host=host)
+            # No redeploy: the regional wildcard must already accept
+            # this host. Assert the shape explicitly so an emulator
+            # host change fails here with a clear reason instead of
+            # surfacing later as a Django 400 in check_stage.
+            wildcard_suffix = f".lambda-url.{REGION}.on.aws"
+            if not host.endswith(wildcard_suffix):
+                raise HarnessError(
+                    f"{stage} Function URL host {host} does not match "
+                    f"the regional wildcard *{wildcard_suffix}; the "
+                    "single-deploy flow cannot be proven against "
+                    "this emulator host."
+                )
+            log(
+                f"  {stage} Function URL host {host} matches the "
+                "regional ALLOWED_HOSTS wildcard; no redeploy needed"
+            )
             start_browser_proxy(stage, host)
             invoke_command(stage, "migrate")
             if stage == "production":
