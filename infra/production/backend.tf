@@ -5,8 +5,9 @@
 # .github/workflows/deploy.yml), so no real bucket name lives in the
 # repository. The state bucket is created once, manually, outside the
 # workflow: it must exist before the backend that stores state in it.
-# See "CI/CD Configuration" in README.md for the bootstrap commands
-# (versioning, default encryption, full public access block).
+# See "One-time setup per environment" in README.md for the AWS
+# CLI bootstrap commands (versioning, default encryption, full
+# public access block).
 #
 # Remote state is mandatory in the pipeline: without it every run
 # starts from empty state and tries to recreate everything. The lock

@@ -83,6 +83,9 @@ exists, even idle.
   recommended; the template also works with one account per environment
   in the same account, but account separation is the safer habit)
 - A GitHub account, if you use the CI and Deploy workflows
+- AWS CLI **v2** and the GitHub CLI (`gh`), for the one-time
+  bootstrap script (`winget install GitHub.cli` on Windows, then
+  `gh auth login`); the script's dry run needs neither
 
 The default region is `us-east-1`: it is written in
 `infra/staging/main.tf` and `infra/production/main.tf` (`local.region`)
@@ -331,25 +334,110 @@ invocation once by hand after the first deploy, as shown above.
 ### One-time setup per environment
 
 Do this once per AWS account and environment, before the first manual
-run. Nothing here is created by the workflow itself.
+run. Nothing here is created by the workflow itself, and no console
+clicking is needed. The easy path is the bootstrap script, which
+does every step below, asks for confirmation after showing the
+account it found, and is safe to re-run:
+
+```powershell
+# Windows PowerShell
+.\infra\bootstrap.ps1 -Stage staging -StateBucket <your-unique-state-bucket> `
+  -GitHubOwner <your-github-owner> -GitHubRepo <your-repo> `
+  -Profile <your-aws-profile>
+```
+
+```bash
+# macOS/Linux
+./infra/bootstrap.sh --stage staging --state-bucket <your-unique-state-bucket> \
+  --github-owner <your-github-owner> --github-repo <your-repo> \
+  --profile <your-aws-profile>
+```
+
+`-Profile` / `--profile` passes that profile to every AWS CLI call
+the script makes, which is the normal path with temporary SSO
+credentials: refresh them first with
+`aws sso login --profile <your-aws-profile>` if they expired, and
+the script says so if the identity check fails. Omit the option to
+use the default credential chain. Add `-DryRun` / `--dry-run` to
+preview the plan and render the policies without calling AWS or
+GitHub, `-Region` / `--region` for a region other than `us-east-1`,
+and `-SkipGitHubVariables` / `--skip-github-variables` to leave the
+GitHub environment variables for later. The rest of
+this section is the same setup step by step, for reading what the
+script does or running it by hand. Either way, run it from the
+repository root with credentials for that environment's account
+(AWS SSO or a named profile; never the root user), and confirm you
+are in the right account before creating anything.
+
+First set the values for this environment. The same variables are
+used by every step below and by the OIDC role guide:
+
+```bash
+# macOS/Linux
+STAGE=staging            # or production
+REGION=us-east-1
+STATE_BUCKET=<your-unique-state-bucket>
+GITHUB_OWNER=<your-github-owner>
+GITHUB_REPO=<your-repo>
+aws sts get-caller-identity
+```
+
+```powershell
+# Windows PowerShell
+$STAGE = "staging"       # or production
+$REGION = "us-east-1"
+$STATE_BUCKET = "<your-unique-state-bucket>"
+$GITHUB_OWNER = "<your-github-owner>"
+$GITHUB_REPO = "<your-repo>"
+aws sts get-caller-identity
+```
 
 1. **Bootstrap the Terraform state bucket.** Remote state is mandatory
    in the workflow: without it, every run starts from empty state and
    tries to recreate everything, which can duplicate resources,
    collide names, and leave orphaned cost. The bucket must exist
    before the backend that stores state in it, so create it manually,
-   outside the workflow. Pick a globally unique name of your own:
+   outside the workflow. The name must be globally unique; if the
+   create call answers `BucketAlreadyOwnedByYou` the bucket is
+   already yours and you can continue, and if it answers
+   `BucketAlreadyExists` the name belongs to someone else, so pick
+   another one. Outside `us-east-1`, S3 also needs a location
+   constraint:
 
    ```bash
-   aws s3api create-bucket --bucket <your-unique-state-bucket> --region us-east-1
-   aws s3api put-bucket-versioning --bucket <your-unique-state-bucket> \
-     --versioning-configuration Status=Enabled
-   aws s3api put-bucket-encryption --bucket <your-unique-state-bucket> \
-     --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
-   aws s3api put-public-access-block --bucket <your-unique-state-bucket> \
-     --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   # macOS/Linux
+   if [ "$REGION" = "us-east-1" ]; then
+     aws s3api create-bucket --bucket "$STATE_BUCKET" --region "$REGION"
+   else
+     aws s3api create-bucket --bucket "$STATE_BUCKET" --region "$REGION" \
+       --create-bucket-configuration LocationConstraint="$REGION"
+   fi
    ```
 
+   ```powershell
+   # Windows PowerShell
+   if ($REGION -eq "us-east-1") {
+     aws s3api create-bucket --bucket $STATE_BUCKET --region $REGION
+   } else {
+     aws s3api create-bucket --bucket $STATE_BUCKET --region $REGION `
+       --create-bucket-configuration LocationConstraint=$REGION
+   }
+   ```
+
+   Then apply the protections and read them back to verify. These
+   commands are the same in both shells:
+
+   ```bash
+   aws s3api put-bucket-versioning --bucket "$STATE_BUCKET" --versioning-configuration Status=Enabled
+   aws s3api put-bucket-encryption --bucket "$STATE_BUCKET" --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+   aws s3api put-public-access-block --bucket "$STATE_BUCKET" --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+   aws s3api get-bucket-versioning --bucket "$STATE_BUCKET"
+   aws s3api get-bucket-encryption --bucket "$STATE_BUCKET"
+   aws s3api get-public-access-block --bucket "$STATE_BUCKET"
+   ```
+
+   In PowerShell, escape the encryption JSON quotes or save it to a
+   file and pass `--server-side-encryption-configuration file://encryption.json`.
    Versioning protects state recovery, encryption is on by default,
    and public access is fully blocked. As a further step, add a bucket
    policy that denies non-TLS requests. The state file is small, so
@@ -361,19 +449,35 @@ run. Nothing here is created by the workflow itself.
    workflow uses (see `deploy.yml`) to migrate it; otherwise the first
    workflow run starts the remote state.
 
-2. **Create the GitHub OIDC role** in that account, following
-   [`infra/github-oidc/README.md`](infra/github-oidc/README.md). The
-   default role can provision the environment, use the state bucket,
-   and deploy the function, with permissions enumerated and scoped to
-   this template's resource names. No long-lived AWS access key goes
-   into GitHub, ever.
+2. **Create the GitHub OIDC role** in that account, following the AWS
+   CLI step-by-step in
+   [`infra/github-oidc/README.md`](infra/github-oidc/README.md): it
+   creates the OIDC identity provider if needed, renders the trust
+   and permission policy templates with the variables above, creates
+   the `django-lambda-deploy-<stage>` role and attaches the policy.
+   The default role can provision the environment, use the state
+   bucket, and deploy the function, with permissions enumerated and
+   scoped to this template's resource names. No long-lived AWS access
+   key goes into GitHub, ever. Keep the role ARN the guide prints at
+   the end for the next step.
 
-3. **Create the GitHub environment** (`staging` or `production`, with
-   protection rules if you want approval before a deploy) and set its
-   variables, replacing the placeholders with your own values:
-   `AWS_ROLE_ARN` (the OIDC role), `AWS_REGION`, `TF_STATE_BUCKET`
-   (the bucket from step 1) and, after the first deploy reveals the
-   Function URL host, `DJANGO_ALLOWED_HOST`.
+3. **Create the GitHub environment and set its variables.** With the
+   GitHub CLI, authenticated for the repository:
+
+   ```bash
+   gh api -X PUT "repos/$GITHUB_OWNER/$GITHUB_REPO/environments/$STAGE"
+   gh variable set AWS_ROLE_ARN --env "$STAGE" --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "<role-arn-from-step-2>"
+   gh variable set AWS_REGION --env "$STAGE" --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$REGION"
+   gh variable set TF_STATE_BUCKET --env "$STAGE" --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$STATE_BUCKET"
+   gh variable list --env "$STAGE" --repo "$GITHUB_OWNER/$GITHUB_REPO"
+   ```
+
+   In PowerShell the same commands work with the `$VARIABLES` set
+   above. Add protection rules to the environment in the GitHub
+   settings if you want approval before a deploy. After the first
+   deploy reveals the Function URL host, also set
+   `DJANGO_ALLOWED_HOST` the same way, as described in the
+   ALLOWED_HOSTS step above.
 
 Then run the **Deploy** workflow manually from the Actions tab, from
 the matching branch, and finish the ALLOWED_HOSTS two-step by setting

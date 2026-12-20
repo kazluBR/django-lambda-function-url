@@ -13,34 +13,131 @@ it runs cannot create it. Replace every placeholder below
 (`<ACCOUNT_ID>`, `<REGION>`, `<STAGE>`, `<STATE_BUCKET>`,
 `<GITHUB_OWNER>`, `<GITHUB_REPO>`) with your own values.
 
+## Create it with the AWS CLI
+
+No console clicking is needed. The easy path is the bootstrap
+script in `infra/` (`infra/bootstrap.ps1` on Windows,
+`infra/bootstrap.sh` on macOS/Linux), which runs this
+whole sequence plus the state bucket and the GitHub environment
+variables; see "One-time setup per environment" in the main README.
+The manual sequence below is what the script does for the OIDC
+provider and role, for reading or running by hand. Run it once per
+environment, from the repository root, with credentials for that
+environment's account (AWS SSO or a named profile; never the root
+user). The commands are safe to re-run: creating what already
+exists either reports it or updates it in place. With temporary SSO
+credentials, refresh them with `aws sso login --profile <profile>`
+first and export the profile so every `aws` command below uses it
+(`export AWS_PROFILE=<profile>` on macOS/Linux,
+`$env:AWS_PROFILE = "<profile>"` in PowerShell); the bootstrap
+script takes the same profile as `-Profile` / `--profile`.
+
+1. Set the values for this environment and confirm the account:
+
+   ```bash
+   # macOS/Linux
+   STAGE=staging            # or production
+   REGION=us-east-1
+   STATE_BUCKET=<your-unique-state-bucket>
+   GITHUB_OWNER=<your-github-owner>
+   GITHUB_REPO=<your-repo>
+   aws sts get-caller-identity
+   ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   $STAGE = "staging"       # or production
+   $REGION = "us-east-1"
+   $STATE_BUCKET = "<your-unique-state-bucket>"
+   $GITHUB_OWNER = "<your-github-owner>"
+   $GITHUB_REPO = "<your-repo>"
+   aws sts get-caller-identity
+   $ACCOUNT_ID = aws sts get-caller-identity --query Account --output text
+   ```
+
+2. Create the GitHub OIDC identity provider if the account does not
+   have one yet (one per account, shared by every role that trusts
+   GitHub). If the create call answers `EntityAlreadyExists`, the
+   provider is already there and you can continue; no thumbprint
+   argument is needed, IAM retrieves it and AWS verifies GitHub's
+   endpoint against its trusted root CAs:
+
+   ```bash
+   aws iam list-open-id-connect-providers
+   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
+   ```
+
+3. Render the policy templates with your values. The rendered files
+   are gitignored; the templates keep the placeholders:
+
+   ```bash
+   # macOS/Linux
+   for f in trust-policy permission-policy; do
+     sed -e "s/<ACCOUNT_ID>/$ACCOUNT_ID/g" -e "s/<REGION>/$REGION/g" \
+         -e "s/<STAGE>/$STAGE/g" -e "s/<STATE_BUCKET>/$STATE_BUCKET/g" \
+         -e "s/<GITHUB_OWNER>/$GITHUB_OWNER/g" -e "s/<GITHUB_REPO>/$GITHUB_REPO/g" \
+         "infra/github-oidc/$f.json" > "infra/github-oidc/$f.rendered.json"
+   done
+   grep -r "<[A-Z_]*>" infra/github-oidc/*.rendered.json && echo "placeholders left!" || echo "all placeholders replaced"
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   foreach ($f in "trust-policy", "permission-policy") {
+     (Get-Content "infra/github-oidc/$f.json" -Raw).
+       Replace("<ACCOUNT_ID>", $ACCOUNT_ID).Replace("<REGION>", $REGION).
+       Replace("<STAGE>", $STAGE).Replace("<STATE_BUCKET>", $STATE_BUCKET).
+       Replace("<GITHUB_OWNER>", $GITHUB_OWNER).Replace("<GITHUB_REPO>", $GITHUB_REPO) |
+       Set-Content "infra/github-oidc/$f.rendered.json"
+   }
+   Select-String -Path infra/github-oidc/*.rendered.json -Pattern "<[A-Z_]+>"
+   ```
+
+   The last command must print nothing. If it prints a line, a
+   placeholder survived: fix the variable and render again before
+   continuing.
+
+4. Create the role, or update its trust policy if it already exists:
+
+   ```bash
+   ROLE_NAME="django-lambda-deploy-$STAGE"
+   aws iam get-role --role-name "$ROLE_NAME" 2>/dev/null || aws iam create-role --role-name "$ROLE_NAME" --assume-role-policy-document file://infra/github-oidc/trust-policy.rendered.json
+   aws iam update-assume-role-policy --role-name "$ROLE_NAME" --policy-document file://infra/github-oidc/trust-policy.rendered.json
+   ```
+
+   In PowerShell, set `$ROLE_NAME = "django-lambda-deploy-$STAGE"`
+   first; the `aws` commands are the same, with `2>$null` instead of
+   `2>/dev/null`.
+
+5. Attach the permission policy as an inline policy. Inline keeps
+   the policy's lifecycle tied to the role and makes re-running this
+   step an update instead of a new managed-policy version. The
+   rendered policy is about 9 KB, inside the 10,240-character inline
+   policy limit:
+
+   ```bash
+   aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name "django-lambda-deploy-$STAGE" --policy-document file://infra/github-oidc/permission-policy.rendered.json
+   ```
+
+6. Read back what was created and keep the role ARN for the GitHub
+   environment variable `AWS_ROLE_ARN`:
+
+   ```bash
+   aws iam get-role --role-name "$ROLE_NAME" --query Role.Arn --output text
+   aws iam list-role-policies --role-name "$ROLE_NAME"
+   ```
+
+
 ## Trust policy
 
 The role trusts only workflow runs of this repository in the matching
-GitHub environment. Create the GitHub OIDC identity provider in the
-account first if it does not exist yet (provider URL
-`https://token.actions.githubusercontent.com`, audience
-`sts.amazonaws.com`), then use a trust policy like:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Principal": {
-        "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
-      },
-      "Action": "sts:AssumeRoleWithWebIdentity",
-      "Condition": {
-        "StringEquals": {
-          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:<GITHUB_OWNER>/<GITHUB_REPO>:environment:<STAGE>"
-        }
-      }
-    }
-  ]
-}
-```
+GitHub environment. The trust policy template is
+[`trust-policy.json`](trust-policy.json): the federated principal is
+the account's GitHub OIDC identity provider, and the conditions pin
+both the audience (`sts.amazonaws.com`) and the subject
+(`repo:<GITHUB_OWNER>/<GITHUB_REPO>:environment:<STAGE>`), so no other
+repository, branch or environment can assume the role.
 
 ## Permission policy (default: provisioning + deploy)
 
@@ -52,241 +149,9 @@ AWS API supports resource-level permissions; a few create/describe
 APIs only accept `*`, which is called out per statement. Review the
 policy with IAM Access Analyzer policy checks before first use, and
 expect to iterate once against CloudTrail if your account differs.
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "TerraformStateBucket",
-      "Effect": "Allow",
-      "Action": ["s3:ListBucket"],
-      "Resource": "arn:aws:s3:::<STATE_BUCKET>"
-    },
-    {
-      "Sid": "TerraformStateAndLockFile",
-      "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-      "Resource": [
-        "arn:aws:s3:::<STATE_BUCKET>/<STAGE>/terraform.tfstate",
-        "arn:aws:s3:::<STATE_BUCKET>/<STAGE>/terraform.tfstate.tflock"
-      ]
-    },
-    {
-      "Sid": "ProvisionNetwork",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:CreateVpc", "ec2:DeleteVpc", "ec2:ModifyVpcAttribute",
-        "ec2:CreateSubnet", "ec2:DeleteSubnet",
-        "ec2:CreateRouteTable", "ec2:DeleteRouteTable",
-        "ec2:AssociateRouteTable", "ec2:DisassociateRouteTable",
-        "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup",
-        "ec2:AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupEgress",
-        "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
-        "ec2:CreateVpcEndpoint", "ec2:DeleteVpcEndpoints", "ec2:ModifyVpcEndpoint",
-        "ec2:CreateTags", "ec2:DeleteTags"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "DescribeNetwork",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeRouteTables",
-        "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
-        "ec2:DescribeVpcEndpoints", "ec2:DescribeAvailabilityZones",
-        "ec2:DescribeManagedPrefixLists", "ec2:GetManagedPrefixListEntries",
-        "ec2:DescribeNetworkInterfaces", "ec2:DescribeVpcAttribute"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ProvisionEfsStaging",
-      "Effect": "Allow",
-      "Action": [
-        "elasticfilesystem:CreateFileSystem", "elasticfilesystem:DeleteFileSystem",
-        "elasticfilesystem:DescribeFileSystems", "elasticfilesystem:DescribeFileSystemPolicy",
-        "elasticfilesystem:CreateMountTarget", "elasticfilesystem:DeleteMountTarget",
-        "elasticfilesystem:DescribeMountTargets",
-        "elasticfilesystem:CreateAccessPoint", "elasticfilesystem:DeleteAccessPoint",
-        "elasticfilesystem:DescribeAccessPoints",
-        "elasticfilesystem:TagResource", "elasticfilesystem:UntagResource",
-        "elasticfilesystem:ListTagsForResource"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ProvisionAppBucket",
-      "Effect": "Allow",
-      "Action": [
-        "s3:CreateBucket", "s3:DeleteBucket", "s3:ListBucket",
-        "s3:GetBucketPolicy", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy",
-        "s3:GetBucketPublicAccessBlock", "s3:PutBucketPublicAccessBlock",
-        "s3:GetBucketOwnershipControls", "s3:PutBucketOwnershipControls",
-        "s3:GetBucketTagging", "s3:PutBucketTagging",
-        "s3:GetBucketVersioning", "s3:GetBucketAcl", "s3:GetBucketLocation",
-        "s3:GetEncryptionConfiguration"
-      ],
-      "Resource": [
-        "arn:aws:s3:::django-lambda-bucket-*",
-        "arn:aws:s3:::django-lambda-bucket-*/*"
-      ]
-    },
-    {
-      "Sid": "ProvisionLambdaRole",
-      "Effect": "Allow",
-      "Action": [
-        "iam:CreateRole", "iam:DeleteRole", "iam:GetRole",
-        "iam:AttachRolePolicy", "iam:DetachRolePolicy",
-        "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy",
-        "iam:ListAttachedRolePolicies", "iam:ListRolePolicies",
-        "iam:TagRole", "iam:UntagRole", "iam:ListRoleTags"
-      ],
-      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/django-lambda-lambda-<STAGE>"
-    },
-    {
-      "Sid": "ProvisionParameters",
-      "Effect": "Allow",
-      "Action": [
-        "ssm:PutParameter", "ssm:GetParameter", "ssm:GetParameters",
-        "ssm:DeleteParameter", "ssm:ListTagsForResource",
-        "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource"
-      ],
-      "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/<STAGE>/*"
-    },
-    {
-      "Sid": "ProvisionDatabaseProduction",
-      "Effect": "Allow",
-      "Action": [
-        "rds:CreateDBInstance", "rds:DeleteDBInstance", "rds:ModifyDBInstance",
-        "rds:DescribeDBInstances",
-        "rds:CreateDBSubnetGroup", "rds:DeleteDBSubnetGroup",
-        "rds:DescribeDBSubnetGroups",
-        "rds:AddTagsToResource", "rds:RemoveTagsFromResource",
-        "rds:ListTagsForResource"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ProvisionCloudFrontProduction",
-      "Effect": "Allow",
-      "Action": [
-        "cloudfront:CreateDistribution", "cloudfront:UpdateDistribution",
-        "cloudfront:DeleteDistribution", "cloudfront:GetDistribution",
-        "cloudfront:CreateOriginAccessControl",
-        "cloudfront:UpdateOriginAccessControl",
-        "cloudfront:DeleteOriginAccessControl",
-        "cloudfront:GetOriginAccessControl",
-        "cloudfront:TagResource", "cloudfront:UntagResource",
-        "cloudfront:ListTagsForResource"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "DeployServerlessStack",
-      "Effect": "Allow",
-      "Action": [
-        "cloudformation:CreateStack", "cloudformation:UpdateStack",
-        "cloudformation:DeleteStack", "cloudformation:DescribeStacks",
-        "cloudformation:DescribeStackEvents", "cloudformation:DescribeStackResource",
-        "cloudformation:DescribeStackResources", "cloudformation:GetTemplate",
-        "cloudformation:ValidateTemplate"
-      ],
-      "Resource": "arn:aws:cloudformation:<REGION>:<ACCOUNT_ID>:stack/django-lambda-<STAGE>/*"
-    },
-    {
-      "Sid": "DeployFunction",
-      "Effect": "Allow",
-      "Action": [
-        "lambda:CreateFunction", "lambda:DeleteFunction",
-        "lambda:GetFunction", "lambda:GetFunctionConfiguration",
-        "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration",
-        "lambda:PublishVersion", "lambda:ListVersionsByFunction",
-        "lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig",
-        "lambda:DeleteFunctionUrlConfig", "lambda:GetFunctionUrlConfig",
-        "lambda:AddPermission", "lambda:RemovePermission", "lambda:GetPolicy",
-        "lambda:TagResource", "lambda:UntagResource", "lambda:ListTags"
-      ],
-      "Resource": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:django-lambda-<STAGE>-*"
-    },
-    {
-      "Sid": "InvokeMigrations",
-      "Effect": "Allow",
-      "Action": ["lambda:InvokeFunction"],
-      "Resource": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:django-lambda-<STAGE>-app"
-    },
-    {
-      "Sid": "PassLambdaExecutionRole",
-      "Effect": "Allow",
-      "Action": ["iam:PassRole"],
-      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/django-lambda-lambda-<STAGE>",
-      "Condition": {
-        "StringEquals": { "iam:PassedToService": "lambda.amazonaws.com" }
-      }
-    },
-    {
-      "Sid": "DeployImageToEcr",
-      "Effect": "Allow",
-      "Action": [
-        "ecr:CreateRepository", "ecr:DescribeRepositories",
-        "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload",
-        "ecr:UploadLayerPart", "ecr:CompleteLayerUpload",
-        "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
-        "ecr:ListImages", "ecr:BatchDeleteImage", "ecr:TagResource"
-      ],
-      "Resource": "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/django-lambda*"
-    },
-    {
-      "Sid": "EcrAuthToken",
-      "Effect": "Allow",
-      "Action": ["ecr:GetAuthorizationToken"],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ServerlessDeploymentBucket",
-      "Effect": "Allow",
-      "Action": [
-        "s3:CreateBucket", "s3:DeleteBucket", "s3:ListBucket",
-        "s3:GetObject", "s3:PutObject", "s3:DeleteObject",
-        "s3:GetBucketLocation", "s3:GetBucketPolicy", "s3:PutBucketPolicy",
-        "s3:GetBucketPublicAccessBlock", "s3:PutBucketPublicAccessBlock",
-        "s3:GetEncryptionConfiguration", "s3:PutEncryptionConfiguration"
-      ],
-      "Resource": [
-        "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*",
-        "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*/*"
-      ]
-    },
-    {
-      "Sid": "DeployLogsAlarmsAndTopics",
-      "Effect": "Allow",
-        "Action": [
-        "logs:CreateLogGroup", "logs:DeleteLogGroup",
-        "logs:PutRetentionPolicy", "logs:DescribeLogGroups",
-        "logs:TagResource", "logs:UntagResource", "logs:ListTagsForResource",
-        "cloudwatch:PutMetricAlarm", "cloudwatch:DeleteAlarms",
-        "cloudwatch:DescribeAlarms",
-        "sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes",
-        "sns:SetTopicAttributes", "sns:Subscribe", "sns:Unsubscribe",
-        "sns:ListSubscriptionsByTopic", "sns:TagResource"
-      ],
-      "Resource": "*"
-    },
-    {
-      "Sid": "ReadDeployParameters",
-      "Effect": "Allow",
-      "Action": ["ssm:GetParameter", "ssm:GetParameters"],
-      "Resource": "arn:aws:ssm:<REGION>:<ACCOUNT_ID>:parameter/<STAGE>/*"
-    },
-    {
-      "Sid": "CallerIdentity",
-      "Effect": "Allow",
-      "Action": ["sts:GetCallerIdentity"],
-      "Resource": "*"
-    }
-  ]
-}
-```
+The policy template is [`permission-policy.json`](permission-policy.json),
+with one statement per concern (`TerraformStateBucket`,
+`ProvisionNetwork`, `DeployFunction`, and so on).
 
 ## Reduced variant: deploy only
 

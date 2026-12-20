@@ -16,3 +16,6 @@ terraform.tfvars
 
 # Optional Floci local harness working copies and logs
 local/.work/
+
+# Rendered OIDC bootstrap policies (account-specific values)
+infra/github-oidc/*.rendered.json
