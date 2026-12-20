@@ -1,0 +1,240 @@
+<#
+.SYNOPSIS
+One-time bootstrap per environment: Terraform state bucket, GitHub
+OIDC provider and deploy role, and GitHub environment variables.
+
+.DESCRIPTION
+Safe to re-run: existing resources are detected and updated in
+place. See README.md, "One-time setup per environment", and
+infra/github-oidc/README.md for what each step does and why.
+
+.EXAMPLE
+.\infra\bootstrap.ps1 -Stage staging -StateBucket my-unique-state-bucket `
+  -GitHubOwner my-owner -GitHubRepo my-repo
+
+.EXAMPLE
+.\infra\bootstrap.ps1 -Stage staging -StateBucket my-unique-state-bucket `
+  -GitHubOwner my-owner -GitHubRepo my-repo -DryRun
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("staging", "production")]
+    [string]$Stage,
+
+    [Parameter(Mandatory = $true)]
+    [string]$StateBucket,
+
+    [Parameter(Mandatory = $true)]
+    [string]$GitHubOwner,
+
+    [Parameter(Mandatory = $true)]
+    [string]$GitHubRepo,
+
+    [string]$Region = "us-east-1",
+    [string]$Profile,
+    [switch]$SkipGitHubVariables,
+    [switch]$DryRun,
+    [switch]$Yes
+)
+
+$ErrorActionPreference = "Stop"
+$OidcDir = Join-Path $PSScriptRoot "github-oidc"
+$RoleName = "django-lambda-deploy-$Stage"
+
+function Write-Log([string]$Message) {
+    Write-Host "[bootstrap] $Message"
+}
+
+if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+    throw "AWS CLI v2 is required"
+}
+if (-not $SkipGitHubVariables -and
+    -not (Get-Command gh -ErrorAction SilentlyContinue)) {
+    throw "GitHub CLI (gh) is required, or pass -SkipGitHubVariables"
+}
+
+$AwsArgs = @("--region", $Region)
+if ($Profile) {
+    $AwsArgs += @("--profile", $Profile)
+}
+
+function Invoke-Aws {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)
+    $output = & aws @AwsArgs @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "aws $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
+    }
+    return $output
+}
+
+function Render-Policies([string]$AccountId) {
+    foreach ($name in "trust-policy", "permission-policy") {
+        $rendered = (Get-Content (Join-Path $OidcDir "$name.json") -Raw).
+            Replace("<ACCOUNT_ID>", $AccountId).
+            Replace("<REGION>", $Region).
+            Replace("<STAGE>", $Stage).
+            Replace("<STATE_BUCKET>", $StateBucket).
+            Replace("<GITHUB_OWNER>", $GitHubOwner).
+            Replace("<GITHUB_REPO>", $GitHubRepo)
+        if ($rendered -match "<[A-Z_]+>") {
+            throw "Placeholder left in $name.rendered.json"
+        }
+        Set-Content (Join-Path $OidcDir "$name.rendered.json") $rendered
+    }
+    Write-Log "Rendered policies in infra/github-oidc/*.rendered.json (gitignored)"
+}
+
+if ($DryRun) {
+    Write-Log "Dry run: no AWS or GitHub calls will be made"
+    Write-Log "Stage: $Stage | Region: $Region | State bucket: $StateBucket"
+    Write-Log "GitHub: $GitHubOwner/$GitHubRepo | Role: $RoleName"
+    Render-Policies "000000000000"
+    Write-Log "Would create or verify: state bucket + protections, OIDC provider,"
+    Write-Log "role $RoleName with trust and permission policies"
+    if (-not $SkipGitHubVariables) {
+        Write-Log "Would set GitHub environment '$Stage' variables:"
+        Write-Log "  AWS_ROLE_ARN, AWS_REGION=$Region, TF_STATE_BUCKET=$StateBucket"
+    }
+    exit 0
+}
+
+Write-Log "Checking AWS identity"
+Invoke-Aws sts get-caller-identity | Write-Host
+$AccountId = (Invoke-Aws sts get-caller-identity `
+    --query Account --output text).Trim()
+
+if (-not $Yes) {
+    Write-Host ""
+    Write-Host "About to bootstrap stage '$Stage' in AWS account $AccountId"
+    Write-Host "  Region:       $Region"
+    Write-Host "  State bucket: $StateBucket"
+    Write-Host "  Role:         $RoleName"
+    Write-Host "  GitHub:       $GitHubOwner/$GitHubRepo (environment: $Stage)"
+    $answer = Read-Host "Continue? [y/N]"
+    if ($answer -notin @("y", "Y", "yes", "YES")) {
+        Write-Host "Aborted, nothing created."
+        exit 0
+    }
+}
+
+# 1. Terraform state bucket
+Write-Log "Creating state bucket $StateBucket (or verifying it is yours)"
+$createArgs = @("s3api", "create-bucket", "--bucket", $StateBucket)
+if ($Region -ne "us-east-1") {
+    $createArgs += @("--create-bucket-configuration",
+                     "LocationConstraint=$Region")
+}
+try {
+    $createOutput = & aws @AwsArgs @createArgs 2>&1 | Out-String
+} catch {
+    # Windows PowerShell 5.1 turns native stderr into an error record
+    # when ErrorActionPreference is Stop; the text is what matters.
+    $createOutput = $_.Exception.Message
+}
+if ($LASTEXITCODE -ne 0) {
+    if ($createOutput -match "BucketAlreadyOwnedByYou") {
+        Write-Log "Bucket already owned by this account, continuing"
+    } elseif ($createOutput -match "BucketAlreadyExists") {
+        throw "Bucket name $StateBucket belongs to another account. Pick a different -StateBucket name and re-run."
+    } else {
+        throw "aws s3api create-bucket failed: $createOutput"
+    }
+}
+
+$encryptionFile = Join-Path ([IO.Path]::GetTempPath()) `
+    "bootstrap-encryption-$Stage.json"
+'{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}' |
+    Set-Content $encryptionFile
+
+try {
+    Write-Log "Applying state bucket protections"
+    Invoke-Aws s3api put-bucket-versioning --bucket $StateBucket `
+        --versioning-configuration Status=Enabled | Out-Null
+    Invoke-Aws s3api put-bucket-encryption --bucket $StateBucket `
+        --server-side-encryption-configuration "file://$encryptionFile" |
+        Out-Null
+    Invoke-Aws s3api put-public-access-block --bucket $StateBucket `
+        --public-access-block-configuration `
+        "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true" |
+        Out-Null
+
+    Write-Log "Verifying state bucket protections"
+    Invoke-Aws s3api get-bucket-versioning --bucket $StateBucket | Write-Host
+    Invoke-Aws s3api get-bucket-encryption --bucket $StateBucket | Write-Host
+    Invoke-Aws s3api get-public-access-block --bucket $StateBucket | Write-Host
+} finally {
+    Remove-Item $encryptionFile -ErrorAction SilentlyContinue
+}
+
+# 2. GitHub OIDC provider and deploy role
+Render-Policies $AccountId
+
+$providerArn = "arn:aws:iam::${AccountId}:oidc-provider/token.actions.githubusercontent.com"
+$existingProviders = Invoke-Aws iam list-open-id-connect-providers `
+    --query "OpenIDConnectProviderList[].Arn" --output text
+if ($existingProviders -match [regex]::Escape($providerArn)) {
+    Write-Log "GitHub OIDC provider already exists"
+} else {
+    Write-Log "Creating GitHub OIDC provider"
+    Invoke-Aws iam create-open-id-connect-provider `
+        --url https://token.actions.githubusercontent.com `
+        --client-id-list sts.amazonaws.com | Write-Host
+}
+
+try {
+    & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+} catch {
+    # Same Windows PowerShell 5.1 stderr behavior as above; a missing
+    # role is the expected path here, checked through LASTEXITCODE.
+}
+if ($LASTEXITCODE -eq 0) {
+    Write-Log "Role $RoleName already exists, updating its trust policy"
+} else {
+    Write-Log "Creating role $RoleName"
+    Invoke-Aws iam create-role --role-name $RoleName `
+        --assume-role-policy-document `
+        "file://$OidcDir/trust-policy.rendered.json" | Out-Null
+}
+Invoke-Aws iam update-assume-role-policy --role-name $RoleName `
+    --policy-document "file://$OidcDir/trust-policy.rendered.json" |
+    Out-Null
+
+Write-Log "Attaching permission policy to $RoleName"
+Invoke-Aws iam put-role-policy --role-name $RoleName `
+    --policy-name $RoleName `
+    --policy-document "file://$OidcDir/permission-policy.rendered.json" |
+    Out-Null
+
+$RoleArn = (Invoke-Aws iam get-role --role-name $RoleName `
+    --query Role.Arn --output text).Trim()
+Write-Log "Role ARN: $RoleArn"
+Invoke-Aws iam list-role-policies --role-name $RoleName | Write-Host
+
+# 3. GitHub environment variables
+if (-not $SkipGitHubVariables) {
+    Write-Log "Creating GitHub environment '$Stage' and setting variables"
+    & gh api -X PUT "repos/$GitHubOwner/$GitHubRepo/environments/$Stage" |
+        Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "gh api create environment failed" }
+    & gh variable set AWS_ROLE_ARN --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $RoleArn
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set AWS_ROLE_ARN failed" }
+    & gh variable set AWS_REGION --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $Region
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set AWS_REGION failed" }
+    & gh variable set TF_STATE_BUCKET --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $StateBucket
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set TF_STATE_BUCKET failed" }
+    & gh variable list --env $Stage --repo "$GitHubOwner/$GitHubRepo"
+} else {
+    Write-Log "Skipped GitHub variables. Set these in the '$Stage' environment:"
+    Write-Log "  AWS_ROLE_ARN=$RoleArn"
+    Write-Log "  AWS_REGION=$Region"
+    Write-Log "  TF_STATE_BUCKET=$StateBucket"
+}
+
+Write-Log "Bootstrap complete for stage '$Stage'."
+Write-Log "Next: run the Deploy workflow manually from the Actions tab,"
+Write-Log "from the matching branch. After the first deploy, set"
+Write-Log "DJANGO_ALLOWED_HOST in the '$Stage' environment and run it again."

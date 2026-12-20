@@ -332,11 +332,32 @@ invocation once by hand after the first deploy, as shown above.
 
 Do this once per AWS account and environment, before the first manual
 run. Nothing here is created by the workflow itself, and no console
-clicking is needed: everything below is AWS CLI (plus the GitHub CLI
-for the environment variables). Run it from the repository root with
-credentials for that environment's account (AWS SSO or a named
-profile; never the root user), and confirm you are in the right
-account before creating anything.
+clicking is needed. The easy path is the bootstrap script, which
+does every step below, asks for confirmation after showing the
+account it found, and is safe to re-run:
+
+```powershell
+# Windows PowerShell
+.\infra\bootstrap.ps1 -Stage staging -StateBucket <your-unique-state-bucket> `
+  -GitHubOwner <your-github-owner> -GitHubRepo <your-repo>
+```
+
+```bash
+# macOS/Linux
+./infra/bootstrap.sh --stage staging --state-bucket <your-unique-state-bucket> \
+  --github-owner <your-github-owner> --github-repo <your-repo>
+```
+
+Add `-DryRun` / `--dry-run` to preview the plan and render the
+policies without calling AWS or GitHub, `-Region` / `--region` for a
+region other than `us-east-1`, `-Profile` / `--profile` for a named
+AWS profile, and `-SkipGitHubVariables` / `--skip-github-variables`
+to leave the GitHub environment variables for later. The rest of
+this section is the same setup step by step, for reading what the
+script does or running it by hand. Either way, run it from the
+repository root with credentials for that environment's account
+(AWS SSO or a named profile; never the root user), and confirm you
+are in the right account before creating anything.
 
 First set the values for this environment. The same variables are
 used by every step below and by the OIDC role guide:

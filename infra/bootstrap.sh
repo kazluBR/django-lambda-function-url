@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# One-time bootstrap per environment: Terraform state bucket, GitHub
+# OIDC provider and deploy role, and GitHub environment variables.
+# Safe to re-run: existing resources are detected and updated in
+# place. See README.md, "One-time setup per environment", and
+# infra/github-oidc/README.md for what each step does and why.
+set -euo pipefail
+
+STAGE=""
+REGION="us-east-1"
+STATE_BUCKET=""
+GITHUB_OWNER=""
+GITHUB_REPO=""
+PROFILE=""
+SKIP_GITHUB_VARIABLES=0
+DRY_RUN=0
+ASSUME_YES=0
+
+usage() {
+  cat <<'EOF'
+Usage: infra/bootstrap.sh --stage staging|production \
+  --state-bucket <globally-unique-name> \
+  --github-owner <owner> --github-repo <repo> [options]
+
+Options:
+  --region <region>         AWS region (default: us-east-1)
+  --profile <profile>       AWS CLI profile to use
+  --skip-github-variables   Do not create the GitHub environment or
+                            set its variables with the GitHub CLI
+  --dry-run                 Print the plan and render the policies,
+                            without calling AWS or GitHub
+  --yes                     Skip the confirmation prompt
+  -h, --help                Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stage) STAGE="$2"; shift 2 ;;
+    --region) REGION="$2"; shift 2 ;;
+    --state-bucket) STATE_BUCKET="$2"; shift 2 ;;
+    --github-owner) GITHUB_OWNER="$2"; shift 2 ;;
+    --github-repo) GITHUB_REPO="$2"; shift 2 ;;
+    --profile) PROFILE="$2"; shift 2 ;;
+    --skip-github-variables) SKIP_GITHUB_VARIABLES=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --yes) ASSUME_YES=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+case "$STAGE" in
+  staging|production) ;;
+  *) echo "--stage must be staging or production" >&2; exit 2 ;;
+esac
+for value in STATE_BUCKET GITHUB_OWNER GITHUB_REPO; do
+  if [ -z "${!value}" ]; then
+    echo "Missing required value: $value (see --help)" >&2
+    exit 2
+  fi
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OIDC_DIR="$SCRIPT_DIR/github-oidc"
+ROLE_NAME="django-lambda-deploy-$STAGE"
+
+command -v aws >/dev/null || { echo "AWS CLI v2 is required" >&2; exit 1; }
+if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
+  command -v gh >/dev/null || {
+    echo "GitHub CLI (gh) is required, or pass --skip-github-variables" >&2
+    exit 1
+  }
+fi
+
+AWS_ARGS=(--region "$REGION")
+if [ -n "$PROFILE" ]; then
+  AWS_ARGS+=(--profile "$PROFILE")
+fi
+
+log() { echo "[bootstrap] $*"; }
+
+render_policies() {
+  local account_id="$1"
+  local name
+  for name in trust-policy permission-policy; do
+    sed -e "s/<ACCOUNT_ID>/$account_id/g" \
+        -e "s/<REGION>/$REGION/g" \
+        -e "s/<STAGE>/$STAGE/g" \
+        -e "s/<STATE_BUCKET>/$STATE_BUCKET/g" \
+        -e "s/<GITHUB_OWNER>/$GITHUB_OWNER/g" \
+        -e "s/<GITHUB_REPO>/$GITHUB_REPO/g" \
+        "$OIDC_DIR/$name.json" > "$OIDC_DIR/$name.rendered.json"
+    if grep -q "<[A-Z_]*>" "$OIDC_DIR/$name.rendered.json"; then
+      echo "Placeholder left in $name.rendered.json" >&2
+      exit 1
+    fi
+  done
+  log "Rendered policies in infra/github-oidc/*.rendered.json (gitignored)"
+}
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "Dry run: no AWS or GitHub calls will be made"
+  log "Stage: $STAGE | Region: $REGION | State bucket: $STATE_BUCKET"
+  log "GitHub: $GITHUB_OWNER/$GITHUB_REPO | Role: $ROLE_NAME"
+  render_policies "000000000000"
+  log "Would create or verify: state bucket + protections, OIDC provider,"
+  log "role $ROLE_NAME with trust and permission policies"
+  if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
+    log "Would set GitHub environment '$STAGE' variables:"
+    log "  AWS_ROLE_ARN, AWS_REGION=$REGION, TF_STATE_BUCKET=$STATE_BUCKET"
+  fi
+  exit 0
+fi
+
+log "Checking AWS identity"
+aws "${AWS_ARGS[@]}" sts get-caller-identity
+ACCOUNT_ID="$(aws "${AWS_ARGS[@]}" sts get-caller-identity \
+  --query Account --output text)"
+
+if [ "$ASSUME_YES" -eq 0 ]; then
+  echo
+  echo "About to bootstrap stage '$STAGE' in AWS account $ACCOUNT_ID"
+  echo "  Region:       $REGION"
+  echo "  State bucket: $STATE_BUCKET"
+  echo "  Role:         $ROLE_NAME"
+  echo "  GitHub:       $GITHUB_OWNER/$GITHUB_REPO (environment: $STAGE)"
+  printf "Continue? [y/N] "
+  read -r answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) echo "Aborted, nothing created."; exit 0 ;;
+  esac
+fi
+
+# 1. Terraform state bucket
+log "Creating state bucket $STATE_BUCKET (or verifying it is yours)"
+CREATE_ARGS=(s3api create-bucket --bucket "$STATE_BUCKET")
+if [ "$REGION" != "us-east-1" ]; then
+  CREATE_ARGS+=(--create-bucket-configuration "LocationConstraint=$REGION")
+fi
+if ! create_output="$(aws "${AWS_ARGS[@]}" "${CREATE_ARGS[@]}" 2>&1)"; then
+  case "$create_output" in
+    *BucketAlreadyOwnedByYou*)
+      log "Bucket already owned by this account, continuing" ;;
+    *BucketAlreadyExists*)
+      echo "Bucket name $STATE_BUCKET belongs to another account." >&2
+      echo "Pick a different --state-bucket name and re-run." >&2
+      exit 1 ;;
+    *)
+      echo "$create_output" >&2
+      exit 1 ;;
+  esac
+fi
+
+ENCRYPTION_FILE="$(mktemp)"
+trap 'rm -f "$ENCRYPTION_FILE"' EXIT
+cat > "$ENCRYPTION_FILE" <<'EOF'
+{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}
+EOF
+
+log "Applying state bucket protections"
+aws "${AWS_ARGS[@]}" s3api put-bucket-versioning \
+  --bucket "$STATE_BUCKET" --versioning-configuration Status=Enabled
+aws "${AWS_ARGS[@]}" s3api put-bucket-encryption \
+  --bucket "$STATE_BUCKET" \
+  --server-side-encryption-configuration "file://$ENCRYPTION_FILE"
+aws "${AWS_ARGS[@]}" s3api put-public-access-block \
+  --bucket "$STATE_BUCKET" \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+
+log "Verifying state bucket protections"
+aws "${AWS_ARGS[@]}" s3api get-bucket-versioning --bucket "$STATE_BUCKET"
+aws "${AWS_ARGS[@]}" s3api get-bucket-encryption --bucket "$STATE_BUCKET"
+aws "${AWS_ARGS[@]}" s3api get-public-access-block --bucket "$STATE_BUCKET"
+
+# 2. GitHub OIDC provider and deploy role
+render_policies "$ACCOUNT_ID"
+
+PROVIDER_ARN="arn:aws:iam::$ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"
+EXISTING_PROVIDERS="$(aws "${AWS_ARGS[@]}" iam list-open-id-connect-providers \
+  --query 'OpenIDConnectProviderList[].Arn' --output text)"
+case "$EXISTING_PROVIDERS" in
+  *"$PROVIDER_ARN"*)
+    log "GitHub OIDC provider already exists" ;;
+  *)
+    log "Creating GitHub OIDC provider"
+    aws "${AWS_ARGS[@]}" iam create-open-id-connect-provider \
+      --url https://token.actions.githubusercontent.com \
+      --client-id-list sts.amazonaws.com ;;
+esac
+
+if aws "${AWS_ARGS[@]}" iam get-role --role-name "$ROLE_NAME" \
+    >/dev/null 2>&1; then
+  log "Role $ROLE_NAME already exists, updating its trust policy"
+else
+  log "Creating role $ROLE_NAME"
+  aws "${AWS_ARGS[@]}" iam create-role --role-name "$ROLE_NAME" \
+    --assume-role-policy-document \
+    "file://$OIDC_DIR/trust-policy.rendered.json" >/dev/null
+fi
+aws "${AWS_ARGS[@]}" iam update-assume-role-policy \
+  --role-name "$ROLE_NAME" \
+  --policy-document "file://$OIDC_DIR/trust-policy.rendered.json"
+
+log "Attaching permission policy to $ROLE_NAME"
+aws "${AWS_ARGS[@]}" iam put-role-policy --role-name "$ROLE_NAME" \
+  --policy-name "$ROLE_NAME" \
+  --policy-document "file://$OIDC_DIR/permission-policy.rendered.json"
+
+ROLE_ARN="$(aws "${AWS_ARGS[@]}" iam get-role --role-name "$ROLE_NAME" \
+  --query Role.Arn --output text)"
+log "Role ARN: $ROLE_ARN"
+aws "${AWS_ARGS[@]}" iam list-role-policies --role-name "$ROLE_NAME"
+
+# 3. GitHub environment variables
+if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
+  log "Creating GitHub environment '$STAGE' and setting variables"
+  gh api -X PUT "repos/$GITHUB_OWNER/$GITHUB_REPO/environments/$STAGE" \
+    >/dev/null
+  gh variable set AWS_ROLE_ARN --env "$STAGE" \
+    --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$ROLE_ARN"
+  gh variable set AWS_REGION --env "$STAGE" \
+    --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$REGION"
+  gh variable set TF_STATE_BUCKET --env "$STAGE" \
+    --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$STATE_BUCKET"
+  gh variable list --env "$STAGE" --repo "$GITHUB_OWNER/$GITHUB_REPO"
+else
+  log "Skipped GitHub variables. Set these in the '$STAGE' environment:"
+  log "  AWS_ROLE_ARN=$ROLE_ARN"
+  log "  AWS_REGION=$REGION"
+  log "  TF_STATE_BUCKET=$STATE_BUCKET"
+fi
+
+log "Bootstrap complete for stage '$STAGE'."
+log "Next: run the Deploy workflow manually from the Actions tab,"
+log "from the matching branch. After the first deploy, set"
+log "DJANGO_ALLOWED_HOST in the '$STAGE' environment and run it again."

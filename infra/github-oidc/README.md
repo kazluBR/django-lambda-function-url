@@ -15,11 +15,17 @@ it runs cannot create it. Replace every placeholder below
 
 ## Create it with the AWS CLI
 
-No console clicking is needed. Run this once per environment, from
-the repository root, with credentials for that environment's account
-(AWS SSO or a named profile; never the root user). The commands are
-safe to re-run: creating what already exists either reports it or
-updates it in place.
+No console clicking is needed. The easy path is the bootstrap
+script in `infra/` (`infra/bootstrap.ps1` on Windows,
+`infra/bootstrap.sh` on macOS/Linux), which runs this
+whole sequence plus the state bucket and the GitHub environment
+variables; see "One-time setup per environment" in the main README.
+The manual sequence below is what the script does for the OIDC
+provider and role, for reading or running by hand. Run it once per
+environment, from the repository root, with credentials for that
+environment's account (AWS SSO or a named profile; never the root
+user). The commands are safe to re-run: creating what already
+exists either reports it or updates it in place.
 
 1. Set the values for this environment and confirm the account:
 
