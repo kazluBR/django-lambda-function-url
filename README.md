@@ -339,20 +339,27 @@ account it found, and is safe to re-run:
 ```powershell
 # Windows PowerShell
 .\infra\bootstrap.ps1 -Stage staging -StateBucket <your-unique-state-bucket> `
-  -GitHubOwner <your-github-owner> -GitHubRepo <your-repo>
+  -GitHubOwner <your-github-owner> -GitHubRepo <your-repo> `
+  -Profile <your-aws-profile>
 ```
 
 ```bash
 # macOS/Linux
 ./infra/bootstrap.sh --stage staging --state-bucket <your-unique-state-bucket> \
-  --github-owner <your-github-owner> --github-repo <your-repo>
+  --github-owner <your-github-owner> --github-repo <your-repo> \
+  --profile <your-aws-profile>
 ```
 
-Add `-DryRun` / `--dry-run` to preview the plan and render the
-policies without calling AWS or GitHub, `-Region` / `--region` for a
-region other than `us-east-1`, `-Profile` / `--profile` for a named
-AWS profile, and `-SkipGitHubVariables` / `--skip-github-variables`
-to leave the GitHub environment variables for later. The rest of
+`-Profile` / `--profile` passes that profile to every AWS CLI call
+the script makes, which is the normal path with temporary SSO
+credentials: refresh them first with
+`aws sso login --profile <your-aws-profile>` if they expired, and
+the script says so if the identity check fails. Omit the option to
+use the default credential chain. Add `-DryRun` / `--dry-run` to
+preview the plan and render the policies without calling AWS or
+GitHub, `-Region` / `--region` for a region other than `us-east-1`,
+and `-SkipGitHubVariables` / `--skip-github-variables` to leave the
+GitHub environment variables for later. The rest of
 this section is the same setup step by step, for reading what the
 script does or running it by hand. Either way, run it from the
 repository root with credentials for that environment's account

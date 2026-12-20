@@ -25,7 +25,12 @@ provider and role, for reading or running by hand. Run it once per
 environment, from the repository root, with credentials for that
 environment's account (AWS SSO or a named profile; never the root
 user). The commands are safe to re-run: creating what already
-exists either reports it or updates it in place.
+exists either reports it or updates it in place. With temporary SSO
+credentials, refresh them with `aws sso login --profile <profile>`
+first and export the profile so every `aws` command below uses it
+(`export AWS_PROFILE=<profile>` on macOS/Linux,
+`$env:AWS_PROFILE = "<profile>"` in PowerShell); the bootstrap
+script takes the same profile as `-Profile` / `--profile`.
 
 1. Set the values for this environment and confirm the account:
 

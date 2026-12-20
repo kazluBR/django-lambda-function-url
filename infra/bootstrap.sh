@@ -24,7 +24,8 @@ Usage: infra/bootstrap.sh --stage staging|production \
 
 Options:
   --region <region>         AWS region (default: us-east-1)
-  --profile <profile>       AWS CLI profile to use
+  --profile <profile>       AWS CLI profile to use, for example an
+                            SSO profile with temporary credentials
   --skip-github-variables   Do not create the GitHub environment or
                             set its variables with the GitHub CLI
   --dry-run                 Print the plan and render the policies,
@@ -114,7 +115,17 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 log "Checking AWS identity"
-aws "${AWS_ARGS[@]}" sts get-caller-identity
+if ! aws "${AWS_ARGS[@]}" sts get-caller-identity; then
+  echo "Could not read the AWS identity. If you use temporary SSO" >&2
+  echo "credentials, refresh them first, for example:" >&2
+  if [ -n "$PROFILE" ]; then
+    echo "  aws sso login --profile $PROFILE" >&2
+  else
+    echo "  aws sso login --profile <your-sso-profile>" >&2
+    echo "then re-run with --profile <your-sso-profile>." >&2
+  fi
+  exit 1
+fi
 ACCOUNT_ID="$(aws "${AWS_ARGS[@]}" sts get-caller-identity \
   --query Account --output text)"
 

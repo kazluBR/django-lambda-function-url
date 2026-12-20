@@ -10,7 +10,7 @@ infra/github-oidc/README.md for what each step does and why.
 
 .EXAMPLE
 .\infra\bootstrap.ps1 -Stage staging -StateBucket my-unique-state-bucket `
-  -GitHubOwner my-owner -GitHubRepo my-repo
+  -GitHubOwner my-owner -GitHubRepo my-repo -Profile my-sso-profile
 
 .EXAMPLE
 .\infra\bootstrap.ps1 -Stage staging -StateBucket my-unique-state-bucket `
@@ -100,7 +100,16 @@ if ($DryRun) {
 }
 
 Write-Log "Checking AWS identity"
-Invoke-Aws sts get-caller-identity | Write-Host
+try {
+    Invoke-Aws sts get-caller-identity | Write-Host
+} catch {
+    $hint = if ($Profile) {
+        "aws sso login --profile $Profile"
+    } else {
+        "aws sso login --profile <your-sso-profile>, then re-run with -Profile <your-sso-profile>"
+    }
+    throw "Could not read the AWS identity. If you use temporary SSO credentials, refresh them first: $hint"
+}
 $AccountId = (Invoke-Aws sts get-caller-identity `
     --query Account --output text).Trim()
 
