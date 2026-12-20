@@ -83,6 +83,9 @@ exists, even idle.
   recommended; the template also works with one account per environment
   in the same account, but account separation is the safer habit)
 - A GitHub account, if you use the CI and Deploy workflows
+- AWS CLI **v2** and the GitHub CLI (`gh`), for the one-time
+  bootstrap script (`winget install GitHub.cli` on Windows, then
+  `gh auth login`); the script's dry run needs neither
 
 The default region is `us-east-1`: it is written in
 `infra/staging/main.tf` and `infra/production/main.tf` (`local.region`)

@@ -66,12 +66,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OIDC_DIR="$SCRIPT_DIR/github-oidc"
 ROLE_NAME="django-lambda-deploy-$STAGE"
 
-command -v aws >/dev/null || { echo "AWS CLI v2 is required" >&2; exit 1; }
-if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
-  command -v gh >/dev/null || {
-    echo "GitHub CLI (gh) is required, or pass --skip-github-variables" >&2
+# A dry run calls neither AWS nor GitHub, so it must work on a
+# machine without the CLIs installed; it only renders the policies.
+if [ "$DRY_RUN" -eq 0 ]; then
+  command -v aws >/dev/null || {
+    echo "AWS CLI v2 is required (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)" >&2
     exit 1
   }
+  if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
+    command -v gh >/dev/null || {
+      echo "GitHub CLI (gh) is required (https://cli.github.com, then gh auth login), or pass --skip-github-variables" >&2
+      exit 1
+    }
+  fi
 fi
 
 AWS_ARGS=(--region "$REGION")

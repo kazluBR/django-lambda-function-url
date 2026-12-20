@@ -46,12 +46,16 @@ function Write-Log([string]$Message) {
     Write-Host "[bootstrap] $Message"
 }
 
-if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
-    throw "AWS CLI v2 is required"
-}
-if (-not $SkipGitHubVariables -and
-    -not (Get-Command gh -ErrorAction SilentlyContinue)) {
-    throw "GitHub CLI (gh) is required, or pass -SkipGitHubVariables"
+# A dry run calls neither AWS nor GitHub, so it must work on a
+# machine without the CLIs installed; it only renders the policies.
+if (-not $DryRun) {
+    if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+        throw "AWS CLI v2 is required (https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)"
+    }
+    if (-not $SkipGitHubVariables -and
+        -not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        throw "GitHub CLI (gh) is required (winget install GitHub.cli, then gh auth login), or pass -SkipGitHubVariables"
+    }
 }
 
 $AwsArgs = @("--region", $Region)
