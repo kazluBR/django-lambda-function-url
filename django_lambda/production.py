@@ -16,10 +16,22 @@ LOCAL = False
 
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
-# Exact host only, never a wildcard: the Function URL host injected
-# at deploy time (see the two-step flow in the README). A wildcard
-# would accept any Function URL in the region as this site.
-ALLOWED_HOSTS = [os.environ["DJANGO_ALLOWED_HOST"]]
+# Regional Function URL wildcard: any Function URL host in this
+# region is accepted, so the first deploy works immediately, with no
+# placeholder-host 400 and no manual redeploy once the real host is
+# known. The trade-off is deliberate and documented in the README:
+# another Function URL in the region pointing at this function would
+# also pass the Host check, which is a low practical risk here
+# because reaching this function still requires its own URL. Never
+# widen this to "*" or another region. A custom domain is added as
+# an exact host through DJANGO_ALLOWED_HOST; the old placeholder
+# value is ignored so existing workflow variables keep working.
+ALLOWED_HOSTS = [f".lambda-url.{REGION}.on.aws"]
+CSRF_TRUSTED_ORIGINS = [f"https://*.lambda-url.{REGION}.on.aws"]
+_custom_host = os.environ.get("DJANGO_ALLOWED_HOST", "").strip()
+if _custom_host and _custom_host != "placeholder.invalid":
+    ALLOWED_HOSTS.append(_custom_host)
+    CSRF_TRUSTED_ORIGINS.append(f"https://{_custom_host}")
 
 INSTALLED_APPS += ["storages"]
 
@@ -64,7 +76,6 @@ SECURE_SSL_REDIRECT = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
-CSRF_TRUSTED_ORIGINS = [f"https://{ALLOWED_HOSTS[0]}"]
 SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 # HSTS preload is not applicable: it requires submitting your own domain
