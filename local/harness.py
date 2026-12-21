@@ -797,12 +797,13 @@ def patch_settings_copy() -> None:
     Real Function URL hosts end in .lambda-url.<region>.on.aws, but
     Floci generates .lambda-url.<region>.floci, so the production
     wildcard can never match the emulated host. The disposable copy
-    swaps only that suffix in both settings modules; the wildcard
-    logic, the single deploy, and the no-host-injected flow stay
-    exactly what the real first deploy runs. Real settings files
-    are verified byte-identical, and a missing anchor fails clearly
-    instead of silently deploying a settings module the harness did
-    not adapt.
+    swaps only that suffix in both settings modules and in the
+    test expectations that assert it, because the Dockerfiles run
+    the test suite during the image build; the wildcard logic, the
+    single deploy, and the no-host-injected flow stay exactly what
+    the real first deploy runs. Real files are verified
+    byte-identical, and a missing anchor fails clearly instead of
+    silently deploying a settings module the harness did not adapt.
     """
     anchors = (
         'f".lambda-url.{REGION}.on.aws"',
@@ -828,6 +829,29 @@ def patch_settings_copy() -> None:
                 "Real settings changed while preparing the disposable "
                 "copy; aborting."
             )
+    # The image build runs the test suite, whose hardening tests
+    # assert the production suffix; adapt those expectations in the
+    # copy too, or the build fails on the suffix swap above.
+    real_tests = ROOT / "app" / "tests.py"
+    real_tests_before = real_tests.read_bytes()
+    tests_path = APP_COPY / "app" / "tests.py"
+    tests_text = tests_path.read_text(encoding="utf-8")
+    expected = ".lambda-url.us-east-1.on.aws"
+    if tests_text.count(expected) != 4:
+        raise HarnessError(
+            "Could not find the four regional wildcard expectations "
+            "in the disposable app/tests.py copy; refusing to guess "
+            "how to adapt them to the emulator host suffix."
+        )
+    tests_path.write_text(
+        tests_text.replace(expected, ".lambda-url.us-east-1.floci"),
+        encoding="utf-8",
+    )
+    if real_tests.read_bytes() != real_tests_before:
+        raise HarnessError(
+            "Real tests changed while preparing the disposable "
+            "copy; aborting."
+        )
     log(
         "  Regional wildcard suffix adapted to the emulator "
         "(.lambda-url.<region>.floci) in the disposable copy only"
