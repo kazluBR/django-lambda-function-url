@@ -704,6 +704,7 @@ def prepare_copies() -> None:
         SSM_METADATA_FILE.unlink()
     RESOLVED_SSM_ENV.clear()
     patch_serverless_copy()
+    patch_settings_copy()
     install_floci_entrypoint_copy()
     for stage in STAGES:
         prepare_terraform_copy(stage)
@@ -783,11 +784,54 @@ def patch_serverless_copy() -> None:
         "      AWS_CONFIG_FILE: /var/task/floci-aws-config\n"
     )
     text = text.replace(region_anchor, region_anchor + emulator_env)
-    # ALLOWED_HOSTS needs no patch and no host is injected: the
-    # settings carry the regional Function URL wildcard, so the
-    # single deploy below must already serve traffic, exactly like
-    # the first real deploy. That is part of what the harness proves.
+    # No host is injected anywhere: the settings carry the regional
+    # Function URL wildcard (suffix adapted to the emulator in
+    # patch_settings_copy), so the single deploy must already serve
+    # traffic, exactly like the first real deploy.
     path.write_text(text, encoding="utf-8")
+
+
+def patch_settings_copy() -> None:
+    """Adapt the wildcard suffix to the emulator, in the copy only.
+
+    Real Function URL hosts end in .lambda-url.<region>.on.aws, but
+    Floci generates .lambda-url.<region>.floci, so the production
+    wildcard can never match the emulated host. The disposable copy
+    swaps only that suffix in both settings modules; the wildcard
+    logic, the single deploy, and the no-host-injected flow stay
+    exactly what the real first deploy runs. Real settings files
+    are verified byte-identical, and a missing anchor fails clearly
+    instead of silently deploying a settings module the harness did
+    not adapt.
+    """
+    anchors = (
+        'f".lambda-url.{REGION}.on.aws"',
+        'f"https://*.lambda-url.{REGION}.on.aws"',
+    )
+    for stage in STAGES:
+        real = ROOT / "django_lambda" / f"{stage}.py"
+        real_before = real.read_bytes()
+        path = APP_COPY / "django_lambda" / f"{stage}.py"
+        text = path.read_text(encoding="utf-8")
+        for anchor in anchors:
+            if text.count(anchor) != 1:
+                raise HarnessError(
+                    f"Could not find the regional wildcard anchor "
+                    f"{anchor} in the disposable {stage} settings "
+                    "copy; refusing to guess how to adapt it to the "
+                    "emulator host suffix."
+                )
+            text = text.replace(anchor, anchor.replace(".on.aws", ".floci"), 1)
+        path.write_text(text, encoding="utf-8")
+        if real.read_bytes() != real_before:
+            raise HarnessError(
+                "Real settings changed while preparing the disposable "
+                "copy; aborting."
+            )
+    log(
+        "  Regional wildcard suffix adapted to the emulator "
+        "(.lambda-url.<region>.floci) in the disposable copy only"
+    )
 
 
 def ssm_parameter(name: str) -> dict:
@@ -2352,17 +2396,18 @@ def run_harness(keep: bool = True) -> None:
             # this host. Assert the shape explicitly so an emulator
             # host change fails here with a clear reason instead of
             # surfacing later as a Django 400 in check_stage.
-            wildcard_suffix = f".lambda-url.{REGION}.on.aws"
+            wildcard_suffix = f".lambda-url.{REGION}.floci"
             if not host.endswith(wildcard_suffix):
                 raise HarnessError(
                     f"{stage} Function URL host {host} does not match "
-                    f"the regional wildcard *{wildcard_suffix}; the "
-                    "single-deploy flow cannot be proven against "
-                    "this emulator host."
+                    f"the emulated regional wildcard "
+                    f"*{wildcard_suffix}; the single-deploy flow "
+                    "cannot be proven against this emulator host."
                 )
             log(
                 f"  {stage} Function URL host {host} matches the "
-                "regional ALLOWED_HOSTS wildcard; no redeploy needed"
+                "emulated regional ALLOWED_HOSTS wildcard; "
+                "no redeploy needed"
             )
             start_browser_proxy(stage, host)
             invoke_command(stage, "migrate")
