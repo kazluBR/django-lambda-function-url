@@ -126,7 +126,7 @@ class DeploymentHardeningTest(TestCase):
     def test_staging_and_production_defaults(self):
         common = {
             "DJANGO_SECRET_KEY": "test-secret-key",
-            "DJANGO_ALLOWED_HOST": "abc123.lambda-url.us-east-1.on.aws",
+            "DJANGO_ALLOWED_HOST": "placeholder.invalid",
             "AWS_S3_BUCKET_NAME": "test-bucket",
             "DEBUG": "1",
         }
@@ -145,11 +145,38 @@ class DeploymentHardeningTest(TestCase):
         for settings_module in (staging, production):
             # DEBUG cannot be turned on by environment variable.
             self.assertFalse(settings_module.DEBUG)
+            # Regional Function URL wildcard, no placeholder host:
+            # the first deploy works with no host configured.
             self.assertEqual(
                 settings_module.ALLOWED_HOSTS,
-                ["abc123.lambda-url.us-east-1.on.aws"],
+                [".lambda-url.us-east-1.on.aws"],
+            )
+            self.assertEqual(
+                settings_module.CSRF_TRUSTED_ORIGINS,
+                ["https://*.lambda-url.us-east-1.on.aws"],
             )
             self.assertTrue(settings_module.SECURE_SSL_REDIRECT)
             self.assertTrue(settings_module.SESSION_COOKIE_SECURE)
             self.assertTrue(settings_module.CSRF_COOKIE_SECURE)
             self.assertGreater(settings_module.SECURE_HSTS_SECONDS, 0)
+
+    def test_custom_host_is_added_as_exact_entry(self):
+        staging = self._load(
+            "django_lambda.staging",
+            {
+                "DJANGO_SECRET_KEY": "test-secret-key",
+                "DJANGO_ALLOWED_HOST": "app.example.com",
+                "AWS_S3_BUCKET_NAME": "test-bucket",
+            },
+        )
+        self.assertEqual(
+            staging.ALLOWED_HOSTS,
+            [".lambda-url.us-east-1.on.aws", "app.example.com"],
+        )
+        self.assertEqual(
+            staging.CSRF_TRUSTED_ORIGINS,
+            [
+                "https://*.lambda-url.us-east-1.on.aws",
+                "https://app.example.com",
+            ],
+        )
