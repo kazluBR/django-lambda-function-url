@@ -88,3 +88,29 @@ resource "aws_iam_role_policy" "lambda_s3" {
   role   = aws_iam_role.lambda.id
   policy = data.aws_iam_policy_document.lambda_s3.json
 }
+
+# Lambda mounts the EFS access point for the SQLite database. The
+# execution role needs ClientMount/ClientWrite on the access point;
+# without them the function fails to start with
+# EFSMountConnectivityException even when the network is correct.
+data "aws_iam_policy_document" "lambda_efs" {
+  statement {
+    actions = [
+      "elasticfilesystem:ClientMount",
+      "elasticfilesystem:ClientWrite",
+    ]
+    resources = [aws_efs_file_system.db.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "elasticfilesystem:AccessPointArn"
+      values   = [aws_efs_access_point.db.arn]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_efs" {
+  name   = "${local.service_name}-efs-${local.stage}"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.lambda_efs.json
+}
