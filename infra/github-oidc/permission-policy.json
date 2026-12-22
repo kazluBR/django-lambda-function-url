@@ -209,12 +209,10 @@
         "cloudformation:DescribeStackResource",
         "cloudformation:DescribeStackResources",
         "cloudformation:GetTemplate",
-        "cloudformation:ValidateTemplate",
         "cloudformation:CreateChangeSet",
         "cloudformation:DeleteChangeSet",
         "cloudformation:DescribeChangeSet",
-        "cloudformation:ExecuteChangeSet",
-        "cloudformation:GetTemplateSummary"
+        "cloudformation:ExecuteChangeSet"
       ],
       "Resource": "arn:aws:cloudformation:<REGION>:<ACCOUNT_ID>:stack/django-lambda-<STAGE>/*"
     },
@@ -281,7 +279,10 @@
         "ecr:BatchDeleteImage",
         "ecr:TagResource"
       ],
-      "Resource": "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/django-lambda*"
+      "Resource": [
+        "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/serverless-django-lambda*",
+        "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/django-lambda*"
+      ]
     },
     {
       "Sid": "EcrAuthToken",
@@ -312,7 +313,8 @@
         "s3:GetBucketTagging",
         "s3:GetBucketCORS",
         "s3:GetBucketRequestPayment",
-        "s3:GetBucketObjectLockConfiguration"
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:PutBucketTagging"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*",
@@ -340,7 +342,12 @@
         "sns:Subscribe",
         "sns:Unsubscribe",
         "sns:ListSubscriptionsByTopic",
-        "sns:TagResource"
+        "sns:TagResource",
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+        "cloudwatch:ListTagsForResource",
+        "sns:UntagResource",
+        "sns:ListTagsForResource"
       ],
       "Resource": "*"
     },
@@ -366,6 +373,15 @@
       "Effect": "Allow",
       "Action": [
         "ssm:DescribeParameters"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ValidateCloudFormationTemplate",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:ValidateTemplate",
+        "cloudformation:GetTemplateSummary"
       ],
       "Resource": "*"
     }
