@@ -277,7 +277,11 @@
         "ecr:GetDownloadUrlForLayer",
         "ecr:ListImages",
         "ecr:BatchDeleteImage",
-        "ecr:TagResource"
+        "ecr:TagResource",
+        "ecr:GetRepositoryPolicy",
+        "ecr:SetRepositoryPolicy",
+        "ecr:DeleteRepositoryPolicy",
+        "ecr:DescribeImages"
       ],
       "Resource": [
         "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/serverless-django-lambda*",
