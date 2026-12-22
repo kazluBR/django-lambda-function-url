@@ -204,9 +204,14 @@ case "$EXISTING_PROVIDERS" in
     log "GitHub OIDC provider already exists" ;;
   *)
     log "Creating GitHub OIDC provider"
+    # The thumbprint is GitHub's published root CA fingerprint. AWS
+    # verifies GitHub against its trusted root CAs and ignores the
+    # thumbprint for this provider, but older AWS CLI versions
+    # require the argument, so pass it explicitly.
     aws "${AWS_ARGS[@]}" iam create-open-id-connect-provider \
       --url https://token.actions.githubusercontent.com \
-      --client-id-list sts.amazonaws.com ;;
+      --client-id-list sts.amazonaws.com \
+      --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1 ;;
 esac
 
 if aws "${AWS_ARGS[@]}" iam get-role --role-name "$ROLE_NAME" \
@@ -253,5 +258,5 @@ fi
 
 log "Bootstrap complete for stage '$STAGE'."
 log "Next: run the Deploy workflow manually from the Actions tab,"
-log "from the matching branch. After the first deploy, set"
-log "DJANGO_ALLOWED_HOST in the '$STAGE' environment and run it again."
+log "from the matching branch. The first deploy already"
+log "serves traffic on its Function URL."

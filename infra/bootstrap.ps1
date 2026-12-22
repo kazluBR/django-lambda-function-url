@@ -190,9 +190,14 @@ if ($existingProviders -match [regex]::Escape($providerArn)) {
     Write-Log "GitHub OIDC provider already exists"
 } else {
     Write-Log "Creating GitHub OIDC provider"
+    # The thumbprint is GitHub's published root CA fingerprint. AWS
+    # verifies GitHub against its trusted root CAs and ignores the
+    # thumbprint for this provider, but older AWS CLI versions
+    # require the argument, so pass it explicitly.
     Invoke-Aws iam create-open-id-connect-provider `
         --url https://token.actions.githubusercontent.com `
-        --client-id-list sts.amazonaws.com | Write-Host
+        --client-id-list sts.amazonaws.com `
+        --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1 | Write-Host
 }
 
 try {
@@ -249,5 +254,5 @@ if (-not $SkipGitHubVariables) {
 
 Write-Log "Bootstrap complete for stage '$Stage'."
 Write-Log "Next: run the Deploy workflow manually from the Actions tab,"
-Write-Log "from the matching branch. After the first deploy, set"
-Write-Log "DJANGO_ALLOWED_HOST in the '$Stage' environment and run it again."
+Write-Log "from the matching branch. The first deploy already"
+Write-Log "serves traffic on its Function URL."
