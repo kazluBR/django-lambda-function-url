@@ -281,7 +281,10 @@
         "ecr:BatchDeleteImage",
         "ecr:TagResource"
       ],
-      "Resource": "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/django-lambda*"
+      "Resource": [
+        "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/serverless-django-lambda*",
+        "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/django-lambda*"
+      ]
     },
     {
       "Sid": "EcrAuthToken",
