@@ -245,6 +245,17 @@ Change the password after the first login.
 
 ## Deploying manually
 
+> **Docker attestation note:** recent Docker versions attach a
+> provenance attestation to built images by default, wrapping them
+> in an OCI index that Lambda rejects with "The image manifest,
+> config or layer media type for the source image ... is not
+> supported". Serverless Framework v3 has no option to disable it,
+> so every deploy that builds the image must run with
+> `BUILDX_NO_DEFAULT_ATTESTATIONS=1` in the environment. The Deploy
+> workflow sets it; for manual deploys, set it in your shell first
+> (`$env:BUILDX_NO_DEFAULT_ATTESTATIONS = "1"` on Windows
+> PowerShell, `export BUILDX_NO_DEFAULT_ATTESTATIONS=1` elsewhere).
+
 The manual path runs Terraform and Serverless from your machine. It is
 the best way to learn what the template creates, and the supported
 alternative if you do not use the GitHub workflow.
