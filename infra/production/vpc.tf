@@ -81,38 +81,48 @@ resource "aws_db_subnet_group" "database" {
 # PostgreSQL and to S3 over HTTPS through the gateway endpoint.
 # Nothing inbound: the Function URL is served by the Lambda service,
 # not by the VPC.
+# Every rule is a separate aws_security_group_rule resource: mixing
+# inline rules on the group with separate rule resources makes
+# Terraform remove the separate rules on the next apply, which
+# silently broke the staging EFS mount in the first real deploy.
 resource "aws_security_group" "lambda" {
   name        = "${local.service_name}-lambda-${local.stage}"
   description = "Production Lambda: outbound to RDS (PostgreSQL) and S3 (HTTPS) only"
   vpc_id      = aws_vpc.production.id
 
-  egress {
-    description     = "HTTPS to S3 through the gateway endpoint"
-    from_port       = 443
-    to_port         = 443
-    protocol        = "tcp"
-    prefix_list_ids = [data.aws_ec2_managed_prefix_list.s3.id]
-  }
-
-  egress {
-    description = "DNS to the VPC resolver"
-    from_port   = 53
-    to_port     = 53
-    protocol    = "udp"
-    cidr_blocks = [aws_vpc.production.cidr_block]
-  }
-
-  egress {
-    description = "DNS to the VPC resolver"
-    from_port   = 53
-    to_port     = 53
-    protocol    = "tcp"
-    cidr_blocks = [aws_vpc.production.cidr_block]
-  }
-
   tags = {
     Name = "${local.service_name}-lambda-${local.stage}"
   }
+}
+
+resource "aws_security_group_rule" "lambda_to_s3" {
+  type              = "egress"
+  description       = "HTTPS to S3 through the gateway endpoint"
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  security_group_id = aws_security_group.lambda.id
+  prefix_list_ids   = [data.aws_ec2_managed_prefix_list.s3.id]
+}
+
+resource "aws_security_group_rule" "lambda_dns_udp" {
+  type              = "egress"
+  description       = "DNS to the VPC resolver"
+  from_port         = 53
+  to_port           = 53
+  protocol          = "udp"
+  security_group_id = aws_security_group.lambda.id
+  cidr_blocks       = [aws_vpc.production.cidr_block]
+}
+
+resource "aws_security_group_rule" "lambda_dns_tcp" {
+  type              = "egress"
+  description       = "DNS to the VPC resolver"
+  from_port         = 53
+  to_port           = 53
+  protocol          = "tcp"
+  security_group_id = aws_security_group.lambda.id
+  cidr_blocks       = [aws_vpc.production.cidr_block]
 }
 
 # Database security group: PostgreSQL only from the Lambda security
