@@ -176,6 +176,7 @@ jobs:
           PY
           }
           invoke migrate
+          invoke createsuperuser
           if [ "$STAGE" = "production" ]; then
             invoke collectstatic
           fi
