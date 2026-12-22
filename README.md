@@ -325,15 +325,18 @@ Two workflows ship with the template:
   Actions tab, choosing the stage. It refuses mismatched combinations:
   `staging` deploys only from the `staging` branch and `production`
   only from `master`. Inside, the order is fixed with no skip switch:
-  Terraform apply, image build, `sls deploy`, migrations by invocation
-  (production also runs `collectstatic`). Terraform is mandatory
+  Terraform apply, image build, `sls deploy`, then migrations and
+  superuser creation by invocation (production also runs
+  `collectstatic`). Terraform is mandatory
   because it publishes the SSM parameters the Serverless deploy reads;
   there is no pipeline-on-without-Terraform mode. If you do not want
   the workflow to execute anything, disable the whole workflow in the
   GitHub Actions tab.
 
-The workflow does not create the superuser; run the `createsuperuser`
-invocation once by hand after the first deploy, as shown above.
+The workflow also creates the superuser, right after the migrations:
+`createsuperuser` is idempotent, so later deploys simply report that
+the user already exists and leave the account untouched. The manual
+invocation above remains available if you ever need it.
 
 ### One-time setup per environment
 
