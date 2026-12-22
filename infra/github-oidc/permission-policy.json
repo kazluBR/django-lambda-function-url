@@ -118,7 +118,8 @@
         "s3:GetAccelerateConfiguration",
         "s3:GetBucketLogging",
         "s3:GetBucketNotification",
-        "s3:GetObjectLockConfiguration"
+        "s3:GetObjectLockConfiguration",
+        "s3:GetBucketRequestPayment"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-bucket-*",
@@ -307,7 +308,8 @@
         "s3:PutEncryptionConfiguration",
         "s3:GetBucketVersioning",
         "s3:GetBucketTagging",
-        "s3:GetBucketCORS"
+        "s3:GetBucketCORS",
+        "s3:GetBucketRequestPayment"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*",
