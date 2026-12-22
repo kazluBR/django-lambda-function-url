@@ -116,18 +116,3 @@ resource "aws_iam_role_policy" "lambda_efs" {
   role   = aws_iam_role.lambda.id
   policy = data.aws_iam_policy_document.lambda_efs.json
 }
-
-moved {
-  from = aws_s3_bucket.sqlite_db
-  to   = aws_s3_bucket.storage_files
-}
-
-moved {
-  from = aws_s3_bucket_public_access_block.sqlite_db_access
-  to   = aws_s3_bucket_public_access_block.storage_files_access
-}
-
-moved {
-  from = aws_s3_bucket_ownership_controls.sqlite_db_access_ownership
-  to   = aws_s3_bucket_ownership_controls.storage_files_access_ownership
-}
