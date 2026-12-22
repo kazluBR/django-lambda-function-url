@@ -67,42 +67,50 @@ data "aws_ec2_managed_prefix_list" "s3" {
 # Lambda security group: outbound only, to EFS over NFS and to S3
 # over HTTPS through the gateway endpoint. Nothing inbound: the
 # Function URL is served by the Lambda service, not by the VPC.
+# Every rule is a separate aws_security_group_rule resource: mixing
+# inline rules on the group with separate rule resources makes
+# Terraform remove the separate rules on the next apply, which
+# silently broke the EFS mount in the first real deploy.
 resource "aws_security_group" "lambda" {
   name        = "${local.service_name}-lambda-${local.stage}"
   description = "Staging Lambda: outbound to EFS (NFS) and S3 (HTTPS) only"
   vpc_id      = aws_vpc.staging.id
-
-  egress {
-    description     = "HTTPS to S3 through the gateway endpoint"
-    from_port       = 443
-    to_port         = 443
-    protocol        = "tcp"
-    prefix_list_ids = [data.aws_ec2_managed_prefix_list.s3.id]
-  }
-
-  egress {
-    description = "DNS to the VPC resolver"
-    from_port   = 53
-    to_port     = 53
-    protocol    = "udp"
-    cidr_blocks = [aws_vpc.staging.cidr_block]
-  }
-
-  egress {
-    description = "DNS to the VPC resolver"
-    from_port   = 53
-    to_port     = 53
-    protocol    = "tcp"
-    cidr_blocks = [aws_vpc.staging.cidr_block]
-  }
 
   tags = {
     Name = "${local.service_name}-lambda-${local.stage}"
   }
 }
 
-# Separate rule resources: the Lambda and EFS security groups reference
-# each other, which would be a dependency cycle as inline rules.
+resource "aws_security_group_rule" "lambda_to_s3" {
+  type              = "egress"
+  description       = "HTTPS to S3 through the gateway endpoint"
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  security_group_id = aws_security_group.lambda.id
+  prefix_list_ids   = [data.aws_ec2_managed_prefix_list.s3.id]
+}
+
+resource "aws_security_group_rule" "lambda_dns_udp" {
+  type              = "egress"
+  description       = "DNS to the VPC resolver"
+  from_port         = 53
+  to_port           = 53
+  protocol          = "udp"
+  security_group_id = aws_security_group.lambda.id
+  cidr_blocks       = [aws_vpc.staging.cidr_block]
+}
+
+resource "aws_security_group_rule" "lambda_dns_tcp" {
+  type              = "egress"
+  description       = "DNS to the VPC resolver"
+  from_port         = 53
+  to_port           = 53
+  protocol          = "tcp"
+  security_group_id = aws_security_group.lambda.id
+  cidr_blocks       = [aws_vpc.staging.cidr_block]
+}
+
 resource "aws_security_group_rule" "lambda_to_efs" {
   type                     = "egress"
   description              = "NFS to the EFS mount targets"
