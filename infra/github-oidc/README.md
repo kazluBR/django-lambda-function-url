@@ -59,9 +59,11 @@ script takes the same profile as `-Profile` / `--profile`.
 2. Create the GitHub OIDC identity provider if the account does not
    have one yet (one per account, shared by every role that trusts
    GitHub). If the create call answers `EntityAlreadyExists`, the
-   provider is already there and you can continue; no thumbprint
-   argument is needed, IAM retrieves it and AWS verifies GitHub's
-   endpoint against its trusted root CAs:
+   provider is already there and you can continue. No thumbprint
+   argument is needed with AWS CLI v2 2.18 or newer: IAM retrieves
+   it and AWS verifies GitHub's endpoint against its trusted root
+   CAs. Older CLI versions fail here demanding `--thumbprint-list`;
+   update the CLI instead of adding one:
 
    ```bash
    aws iam list-open-id-connect-providers

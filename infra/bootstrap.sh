@@ -253,5 +253,5 @@ fi
 
 log "Bootstrap complete for stage '$STAGE'."
 log "Next: run the Deploy workflow manually from the Actions tab,"
-log "from the matching branch. After the first deploy, set"
-log "DJANGO_ALLOWED_HOST in the '$STAGE' environment and run it again."
+log "from the matching branch. The first deploy already"
+log "serves traffic on its Function URL."

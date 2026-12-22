@@ -249,5 +249,5 @@ if (-not $SkipGitHubVariables) {
 
 Write-Log "Bootstrap complete for stage '$Stage'."
 Write-Log "Next: run the Deploy workflow manually from the Actions tab,"
-Write-Log "from the matching branch. After the first deploy, set"
-Write-Log "DJANGO_ALLOWED_HOST in the '$Stage' environment and run it again."
+Write-Log "from the matching branch. The first deploy already"
+Write-Log "serves traffic on its Function URL."

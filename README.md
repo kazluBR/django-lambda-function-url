@@ -83,9 +83,13 @@ exists, even idle.
   recommended; the template also works with one account per environment
   in the same account, but account separation is the safer habit)
 - A GitHub account, if you use the CI and Deploy workflows
-- AWS CLI **v2** and the GitHub CLI (`gh`), for the one-time
-  bootstrap script (`winget install GitHub.cli` on Windows, then
-  `gh auth login`); the script's dry run needs neither
+- AWS CLI **v2, version 2.18 or newer**, and the GitHub CLI (`gh`),
+  for the one-time bootstrap script (`winget install GitHub.cli` on
+  Windows, then `gh auth login`); the script's dry run needs
+  neither. Older AWS CLI versions fail creating the GitHub OIDC
+  provider, demanding a `--thumbprint-list` argument that newer
+  versions no longer need; check with `aws --version` and update
+  the CLI rather than adding a thumbprint
 
 The default region is `us-east-1`: it is written in
 `infra/staging/main.tf` and `infra/production/main.tf` (`local.region`)
@@ -180,27 +184,24 @@ endpoint. Whoever deploys reads SSM from outside the VPC. S3 access
 uses the Lambda execution role created by Terraform, scoped to the
 environment bucket: there is no IAM user and no long-lived access key.
 
-### ALLOWED_HOSTS: regional wildcard, no two-step
+### ALLOWED_HOSTS in two steps
 
-`ALLOWED_HOSTS` is the regional Function URL wildcard,
-`.lambda-url.<region>.on.aws`, so the first deploy works immediately:
-no placeholder host answering 400, no manual redeploy once the real
-host is known. `CSRF_TRUSTED_ORIGINS` uses the matching
-`https://*.lambda-url.<region>.on.aws` pattern.
+`ALLOWED_HOSTS` is the exact Function URL host, never a wildcard. The
+host only exists after the first deploy, so the first deploy is a
+two-step dance in both paths below:
 
-The trade-off is deliberate. A wildcard accepts any Function URL host
-in the region as a valid `Host` for this site; reaching this function
-still requires its own URL, so the practical risk is low, and it buys
-a first deploy that simply works, which matters more for a template
-meant to be cloned. Never widen it to `*` or another region. If you
-prefer the exact host only, replace the wildcard in
-`django_lambda/staging.py` and `django_lambda/production.py` with your
-Function URL host and accept the two-step first deploy that comes
-with it.
+1. Deploy once. The function is created with a placeholder host and
+   Django answers 400, on purpose.
+2. Read the Function URL from the deploy output, then redeploy with the
+   real host (without `https://`):
+   - Manual: set `DJANGO_ALLOWED_HOST` in your shell and run
+     `sls deploy` again (commands below).
+   - Workflow: set the `DJANGO_ALLOWED_HOST` variable in the GitHub
+     environment and run the Deploy workflow again.
 
-With a custom domain, set `DJANGO_ALLOWED_HOST` to that host (shell
-variable for a manual deploy, GitHub environment variable for the
-workflow): it is added as an exact entry next to the wildcard.
+With a custom domain, use that host instead. Never use `*` or a
+regional wildcard to skip this step: that would accept any Function URL
+in the region as your site.
 
 ### Management commands by invocation
 
@@ -286,10 +287,20 @@ alternative if you do not use the GitHub workflow.
    npx sls deploy -s staging
    ```
 
-   The regional `ALLOWED_HOSTS` wildcard means this first deploy
-   already serves traffic; read the Function URL from the output.
-   Only with a custom domain do you set `DJANGO_ALLOWED_HOST` to that
-   host before deploying.
+   The first deploy answers 400 until you finish the ALLOWED_HOSTS
+   step. Read the Function URL from the output, then redeploy with the
+   real host:
+
+   ```bash
+   # macOS/Linux
+   DJANGO_ALLOWED_HOST=<id>.lambda-url.us-east-1.on.aws npx sls deploy -s staging
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   $env:DJANGO_ALLOWED_HOST = "<id>.lambda-url.us-east-1.on.aws"
+   npx sls deploy -s staging
+   ```
 
 5. Run migrations and create the superuser by invocation, as shown
    above. Then open the Function URL: you should see the example page,
@@ -314,15 +325,18 @@ Two workflows ship with the template:
   Actions tab, choosing the stage. It refuses mismatched combinations:
   `staging` deploys only from the `staging` branch and `production`
   only from `master`. Inside, the order is fixed with no skip switch:
-  Terraform apply, image build, `sls deploy`, migrations by invocation
-  (production also runs `collectstatic`). Terraform is mandatory
+  Terraform apply, image build, `sls deploy`, then migrations and
+  superuser creation by invocation (production also runs
+  `collectstatic`). Terraform is mandatory
   because it publishes the SSM parameters the Serverless deploy reads;
   there is no pipeline-on-without-Terraform mode. If you do not want
   the workflow to execute anything, disable the whole workflow in the
   GitHub Actions tab.
 
-The workflow does not create the superuser; run the `createsuperuser`
-invocation once by hand after the first deploy, as shown above.
+The workflow also creates the superuser, right after the migrations:
+`createsuperuser` is idempotent, so later deploys simply report that
+the user already exists and leave the account untouched. The manual
+invocation above remains available if you ever need it.
 
 ### One-time setup per environment
 
@@ -467,12 +481,14 @@ aws sts get-caller-identity
 
    In PowerShell the same commands work with the `$VARIABLES` set
    above. Add protection rules to the environment in the GitHub
-   settings if you want approval before a deploy. Only with a custom
-   domain do you also set `DJANGO_ALLOWED_HOST` the same way.
+   settings if you want approval before a deploy. After the first
+   deploy reveals the Function URL host, also set
+   `DJANGO_ALLOWED_HOST` the same way, as described in the
+   ALLOWED_HOSTS step above.
 
 Then run the **Deploy** workflow manually from the Actions tab, from
-the matching branch. The first run already serves traffic on the
-Function URL it creates.
+the matching branch, and finish the ALLOWED_HOSTS two-step by setting
+the variable and running it again.
 
 ## Using your own Django project
 
@@ -560,16 +576,15 @@ own, your settings must handle the same variables:
 | --- | --- | --- | --- |
 | `REGION` | yes | yes | AWS region |
 | `DJANGO_SECRET_KEY` | yes | yes | Generated by Terraform, from SSM |
-| `DJANGO_ALLOWED_HOST` | optional | optional | Custom domain host, added as an exact entry next to the regional wildcard |
+| `DJANGO_ALLOWED_HOST` | yes | yes | Exact Function URL host |
 | `DJANGO_SUPERUSER_USERNAME` / `_EMAIL` / `_PASSWORD` | yes | yes | Used by the `createsuperuser` invocation |
 | `AWS_S3_BUCKET_NAME` | yes | yes | Media bucket (staging) / storage bucket (production) |
 | `SQLITE_PATH` | yes | no | SQLite file on EFS, `/mnt/db/db.sqlite3` |
 | `AWS_S3_CUSTOM_DOMAIN` | no | yes | CloudFront domain for static/media URLs |
 | `RDS_POSTGRES_DB_HOST` / `_NAME` / `_USER` / `_PASSWORD` | no | yes | PostgreSQL connection, from SSM |
 
-Your deployed settings also need: `DEBUG = False` forced, the
-regional Function URL wildcard in `ALLOWED_HOSTS`, `storages` in
-`INSTALLED_APPS`, the `STORAGES`
+Your deployed settings also need: `DEBUG = False` forced, the exact
+host in `ALLOWED_HOSTS`, `storages` in `INSTALLED_APPS`, the `STORAGES`
 dict (WhiteNoise for staging static files, S3 for production, S3 media
 in both), the database block per environment (SQLite with rollback
 journal in staging, PostgreSQL in production), and the HTTPS hardening
@@ -606,6 +621,7 @@ does; staging first:
 ```bash
 REGION=us-east-1 \
 DJANGO_SECRET_KEY=local-check-not-a-secret-0123456789-abcdefghijklmnopqrstuv \
+DJANGO_ALLOWED_HOST=check.invalid \
 AWS_S3_BUCKET_NAME=local-check-not-a-real-bucket \
 SQLITE_PATH=/tmp/check-staging.sqlite3 \
 python manage.py check --deploy --settings=django_lambda.staging
@@ -711,11 +727,7 @@ where closing is free:
   your own domain to the browser preload lists, which does not apply
   to the default AWS-owned `lambda-url` host. Enable it only with a
   custom domain you control.
-- `ALLOWED_HOSTS` is the regional Function URL wildcard
-  (`.lambda-url.<region>.on.aws`), never `*`: the first deploy works
-  with no manual redeploy, at the documented cost of accepting any
-  Function URL host in the region. A custom domain is added as an
-  exact entry through `DJANGO_ALLOWED_HOST`.
+- `ALLOWED_HOSTS` is the exact Function URL host, never a wildcard.
 - The database is never reachable from the internet, buckets are
   private, secrets live in SSM, and there is no long-lived AWS key
   anywhere: the function uses its execution role, and GitHub uses
@@ -762,11 +774,9 @@ can sign requests.
 
 ### Troubleshooting
 
-- **Django answers 400 after deploy:** you are reaching the function
-  through a host outside the regional wildcard, usually a custom
-  domain that is not set in `DJANGO_ALLOWED_HOST` yet, or the value
-  includes `https://`. Set the exact custom host, without scheme, and
-  redeploy.
+- **Django answers 400 after deploy:** the ALLOWED_HOSTS two-step is
+  not finished, or the host includes `https://`. Set the exact host
+  and redeploy.
 - **`sls deploy` fails resolving SSM parameters:** Terraform has not
   run for that stage yet, or you are in the wrong AWS account/region.
   The order is always Terraform, then Serverless.
