@@ -6,62 +6,14 @@ service: django-lambda
 # copied by hand. Deploy-time injection is deliberate: the function runs in
 # a VPC without NAT, so it cannot reach SSM at runtime without a paid
 # interface endpoint. Whoever deploys reads SSM from outside the VPC.
-params:
-  staging:
-    DOCKERFILE: Dockerfile.staging
-    LAMBDA_ROLE_ARN: ${ssm:/staging/lambda/role-arn}
-    VPC:
-      securityGroupIds:
-        - ${ssm:/staging/vpc/lambda-security-group-id}
-      subnetIds: ${ssm:/staging/vpc/private-subnets}
-    # SQLite database on EFS, mounted at /mnt/db (see infra/staging).
-    # Serverless Framework expects a single object here, not a list;
-    # it wraps it into CloudFormation FileSystemConfigs itself.
-    FILE_SYSTEM_CONFIG:
-      arn: ${ssm:/staging/efs/access-point-arn}
-      localMountPath: /mnt/db
-    ENVIRONMENT:
-      REGION: ${self:provider.region}
-      DJANGO_SECRET_KEY: ${ssm:/staging/django/secret-key}
-      DJANGO_SUPERUSER_USERNAME: ${ssm:/staging/django/superuser-username}
-      DJANGO_SUPERUSER_EMAIL: ${ssm:/staging/django/superuser-email}
-      # Optional custom domain host, added as an exact ALLOWED_HOSTS
-      # entry. The regional Function URL wildcard in the settings
-      # covers the default host, so the first deploy works with no
-      # host configured here.
-      DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, ''}
-      DJANGO_SUPERUSER_PASSWORD: ${ssm:/staging/django/superuser-password}
-      AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/db}
-      SQLITE_PATH: /mnt/db/db.sqlite3
-  production:
-    DOCKERFILE: Dockerfile.production
-    LAMBDA_ROLE_ARN: ${ssm:/production/lambda/role-arn}
-    VPC:
-      securityGroupIds:
-        - ${ssm:/production/vpc/lambda-security-group-id}
-      subnetIds: ${ssm:/production/vpc/private-subnets}
-    # No FILE_SYSTEM_CONFIG: production uses RDS, not EFS. The
-    # function below defaults the missing param to null, which
-    # omits FileSystemConfigs from the generated template.
-    ENVIRONMENT:
-      REGION: ${self:provider.region}
-      DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
-      DJANGO_SUPERUSER_USERNAME: ${ssm:/production/django/superuser-username}
-      DJANGO_SUPERUSER_EMAIL: ${ssm:/production/django/superuser-email}
-      # Optional custom domain host, added as an exact ALLOWED_HOSTS
-      # entry. The regional Function URL wildcard in the settings
-      # covers the default host, so the first deploy works with no
-      # host configured here.
-      DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, ''}
-      DJANGO_SUPERUSER_PASSWORD: ${ssm:/production/django/superuser-password}
-      AWS_S3_BUCKET_NAME: ${ssm:/production/bucket/storage}
-      AWS_S3_CUSTOM_DOMAIN: ${ssm:/production/cloudfront/url}
-      RDS_POSTGRES_DB_HOST: ${ssm:/production/database/endpoint}
-      RDS_POSTGRES_DB_NAME: ${ssm:/production/database/name}
-      RDS_POSTGRES_DB_USER: ${ssm:/production/database/user}
-      RDS_POSTGRES_DB_PASSWORD: ${ssm:/production/database/password}
-
 custom:
+  # Per-stage values (environment, EFS config) live in
+  # serverless/<stage>.yml and only the deployed stage's file is
+  # loaded. Declaring both stages' ${ssm:...} references in this
+  # file made every deploy resolve the other stage's parameters
+  # too, which fails when the stages live in different AWS
+  # accounts, as staging and production do here.
+  stageConfig: ${file(./serverless/${sls:stage}.yml)}
   prune:
     automatic: true
     number: ${env:VERSION_RETENTION_NUMBER, 3}
@@ -77,13 +29,13 @@ provider:
   # Execution role created by Terraform: S3 access scoped to this
   # environment's bucket, no IAM user and no long-lived access keys.
   iam:
-    role: ${param:LAMBDA_ROLE_ARN}
+    role: ${ssm:/${sls:stage}/lambda/role-arn}
   ecr:
     images:
       django_lambda:
         path: "."
-        file: ${param:DOCKERFILE}
-  environment: ${param:ENVIRONMENT}
+        file: Dockerfile.${sls:stage}
+  environment: ${self:custom.stageConfig.environment}
 
 functions:
   - app:
@@ -110,8 +62,11 @@ functions:
         #     - X-CSRFToken
         #   allowCredentials: true
         cors: false
-      vpc: ${param:VPC}
-      fileSystemConfig: ${param:FILE_SYSTEM_CONFIG, null}
+      vpc:
+        securityGroupIds:
+          - ${ssm:/${sls:stage}/vpc/lambda-security-group-id}
+        subnetIds: ${ssm:/${sls:stage}/vpc/private-subnets}
+      fileSystemConfig: ${self:custom.stageConfig.fileSystemConfig}
 
 package:
   individually: true

@@ -1,0 +1,23 @@
+# Production-only values, loaded by serverless.yml for the
+# production stage only. See serverless/staging.yml for why these
+# live in per-stage files instead of params in serverless.yml.
+environment:
+  REGION: ${self:provider.region}
+  DJANGO_SECRET_KEY: ${ssm:/production/django/secret-key}
+  DJANGO_SUPERUSER_USERNAME: ${ssm:/production/django/superuser-username}
+  DJANGO_SUPERUSER_EMAIL: ${ssm:/production/django/superuser-email}
+  # Optional custom domain host, added as an exact ALLOWED_HOSTS
+  # entry. The regional Function URL wildcard in the settings
+  # covers the default host, so the first deploy works with no
+  # host configured here.
+  DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, ''}
+  DJANGO_SUPERUSER_PASSWORD: ${ssm:/production/django/superuser-password}
+  AWS_S3_BUCKET_NAME: ${ssm:/production/bucket/storage}
+  AWS_S3_CUSTOM_DOMAIN: ${ssm:/production/cloudfront/url}
+  RDS_POSTGRES_DB_HOST: ${ssm:/production/database/endpoint}
+  RDS_POSTGRES_DB_NAME: ${ssm:/production/database/name}
+  RDS_POSTGRES_DB_USER: ${ssm:/production/database/user}
+  RDS_POSTGRES_DB_PASSWORD: ${ssm:/production/database/password}
+# No EFS in production: it uses RDS, so the function gets no
+# FileSystemConfigs.
+fileSystemConfig: null
