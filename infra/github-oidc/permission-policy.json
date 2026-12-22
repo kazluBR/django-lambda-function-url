@@ -212,7 +212,8 @@
         "cloudformation:CreateChangeSet",
         "cloudformation:DeleteChangeSet",
         "cloudformation:DescribeChangeSet",
-        "cloudformation:ExecuteChangeSet"
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:ListStackResources"
       ],
       "Resource": "arn:aws:cloudformation:<REGION>:<ACCOUNT_ID>:stack/django-lambda-<STAGE>/*"
     },
@@ -237,7 +238,8 @@
         "lambda:GetPolicy",
         "lambda:TagResource",
         "lambda:UntagResource",
-        "lambda:ListTags"
+        "lambda:ListTags",
+        "lambda:ListAliases"
       ],
       "Resource": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:django-lambda-<STAGE>-*"
     },
@@ -277,7 +279,11 @@
         "ecr:GetDownloadUrlForLayer",
         "ecr:ListImages",
         "ecr:BatchDeleteImage",
-        "ecr:TagResource"
+        "ecr:TagResource",
+        "ecr:GetRepositoryPolicy",
+        "ecr:SetRepositoryPolicy",
+        "ecr:DeleteRepositoryPolicy",
+        "ecr:DescribeImages"
       ],
       "Resource": [
         "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/serverless-django-lambda*",
