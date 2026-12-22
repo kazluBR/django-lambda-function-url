@@ -37,9 +37,11 @@ provider:
         file: Dockerfile.${sls:stage}
         # Recent Docker versions attach a provenance attestation by
         # default, wrapping the image in an OCI index that Lambda
-        # rejects ("image manifest ... is not supported"). Push a
-        # plain single-platform image instead.
-        provenance: false
+        # rejects ("image manifest ... is not supported").
+        # Serverless Framework v3 has no provenance option, so the
+        # deploy must run with BUILDX_NO_DEFAULT_ATTESTATIONS=1 in
+        # the environment; the Deploy workflow sets it, and manual
+        # deploys need it too (see README).
   environment: ${self:custom.stageConfig.environment}
 
 functions:

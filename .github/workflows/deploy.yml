@@ -68,6 +68,7 @@ jobs:
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       DJANGO_ALLOWED_HOST: ${{ vars.DJANGO_ALLOWED_HOST || 'placeholder.invalid' }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
     steps:
       - name: Check branch, stage and required variables
         run: |
