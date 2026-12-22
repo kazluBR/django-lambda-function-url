@@ -35,6 +35,11 @@ provider:
       django_lambda:
         path: "."
         file: Dockerfile.${sls:stage}
+        # Recent Docker versions attach a provenance attestation by
+        # default, wrapping the image in an OCI index that Lambda
+        # rejects ("image manifest ... is not supported"). Push a
+        # plain single-platform image instead.
+        provenance: false
   environment: ${self:custom.stageConfig.environment}
 
 functions:
