@@ -81,3 +81,17 @@ package:
 plugins:
   - serverless-prune-plugin
   - serverless-plugin-aws-alerts
+
+resources:
+  Resources:
+    # Public Function URLs require both lambda:InvokeFunctionUrl
+    # and lambda:InvokeFunction resource permissions. Serverless
+    # Framework v3 only creates the InvokeFunctionUrl one, so the
+    # InvokeFunction permission is declared here; without it the
+    # URL answers 403 Forbidden.
+    AppLambdaInvokePermission:
+      Type: AWS::Lambda::Permission
+      Properties:
+        Action: lambda:InvokeFunction
+        Principal: "*"
+        FunctionName: !Ref AppLambdaFunction
