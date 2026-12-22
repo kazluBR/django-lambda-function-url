@@ -212,7 +212,8 @@
         "cloudformation:CreateChangeSet",
         "cloudformation:DeleteChangeSet",
         "cloudformation:DescribeChangeSet",
-        "cloudformation:ExecuteChangeSet"
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:ListStackResources"
       ],
       "Resource": "arn:aws:cloudformation:<REGION>:<ACCOUNT_ID>:stack/django-lambda-<STAGE>/*"
     },
