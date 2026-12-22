@@ -315,7 +315,8 @@
         "s3:GetBucketTagging",
         "s3:GetBucketCORS",
         "s3:GetBucketRequestPayment",
-        "s3:GetBucketObjectLockConfiguration"
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:PutBucketTagging"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*",
@@ -343,7 +344,12 @@
         "sns:Subscribe",
         "sns:Unsubscribe",
         "sns:ListSubscriptionsByTopic",
-        "sns:TagResource"
+        "sns:TagResource",
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+        "cloudwatch:ListTagsForResource",
+        "sns:UntagResource",
+        "sns:ListTagsForResource"
       ],
       "Resource": "*"
     },
