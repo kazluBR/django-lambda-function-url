@@ -204,14 +204,9 @@ case "$EXISTING_PROVIDERS" in
     log "GitHub OIDC provider already exists" ;;
   *)
     log "Creating GitHub OIDC provider"
-    # The thumbprint is GitHub's published root CA fingerprint. AWS
-    # verifies GitHub against its trusted root CAs and ignores the
-    # thumbprint for this provider, but older AWS CLI versions
-    # require the argument, so pass it explicitly.
     aws "${AWS_ARGS[@]}" iam create-open-id-connect-provider \
       --url https://token.actions.githubusercontent.com \
-      --client-id-list sts.amazonaws.com \
-      --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1 ;;
+      --client-id-list sts.amazonaws.com ;;
 esac
 
 if aws "${AWS_ARGS[@]}" iam get-role --role-name "$ROLE_NAME" \

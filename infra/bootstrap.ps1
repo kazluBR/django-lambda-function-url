@@ -190,14 +190,9 @@ if ($existingProviders -match [regex]::Escape($providerArn)) {
     Write-Log "GitHub OIDC provider already exists"
 } else {
     Write-Log "Creating GitHub OIDC provider"
-    # The thumbprint is GitHub's published root CA fingerprint. AWS
-    # verifies GitHub against its trusted root CAs and ignores the
-    # thumbprint for this provider, but older AWS CLI versions
-    # require the argument, so pass it explicitly.
     Invoke-Aws iam create-open-id-connect-provider `
         --url https://token.actions.githubusercontent.com `
-        --client-id-list sts.amazonaws.com `
-        --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1 | Write-Host
+        --client-id-list sts.amazonaws.com | Write-Host
 }
 
 try {

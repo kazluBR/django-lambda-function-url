@@ -59,15 +59,15 @@ script takes the same profile as `-Profile` / `--profile`.
 2. Create the GitHub OIDC identity provider if the account does not
    have one yet (one per account, shared by every role that trusts
    GitHub). If the create call answers `EntityAlreadyExists`, the
-   provider is already there and you can continue. The thumbprint
-   is GitHub's published root CA fingerprint: AWS verifies GitHub
-   against its trusted root CAs and ignores the thumbprint for this
-   provider, but older AWS CLI versions require the argument, so
-   pass it explicitly:
+   provider is already there and you can continue. No thumbprint
+   argument is needed with AWS CLI v2 2.18 or newer: IAM retrieves
+   it and AWS verifies GitHub's endpoint against its trusted root
+   CAs. Older CLI versions fail here demanding `--thumbprint-list`;
+   update the CLI instead of adding one:
 
    ```bash
    aws iam list-open-id-connect-providers
-   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1
+   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
    ```
 
 3. Render the policy templates with your values. The rendered files
