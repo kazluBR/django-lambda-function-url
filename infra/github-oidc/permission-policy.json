@@ -87,7 +87,9 @@
         "elasticfilesystem:UntagResource",
         "elasticfilesystem:ListTagsForResource",
         "elasticfilesystem:DescribeLifecycleConfiguration",
-        "elasticfilesystem:DescribeBackupPolicy"
+        "elasticfilesystem:DescribeBackupPolicy",
+        "elasticfilesystem:DescribeMountTargetSecurityGroups",
+        "elasticfilesystem:ModifyMountTargetSecurityGroups"
       ],
       "Resource": "*"
     },
