@@ -68,6 +68,7 @@ jobs:
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       DJANGO_ALLOWED_HOST: ${{ vars.DJANGO_ALLOWED_HOST || 'placeholder.invalid' }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
     steps:
       - name: Check branch, stage and required variables
         run: |
@@ -151,7 +152,7 @@ jobs:
       # deploy, reading secrets and environment values from SSM. No
       # .env file is written and no long-lived AWS key exists anywhere.
       - name: Serverless deploy
-        run: npx sls deploy --stage "$STAGE" --region "$AWS_REGION"
+        run: npx sls deploy --stage "$STAGE" --region "$AWS_REGION" --verbose
 
       # Migrations run after the deploy by invoking the function
       # directly; the entry point only accepts an allowlist of

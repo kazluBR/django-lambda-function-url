@@ -1,0 +1,25 @@
+# Staging-only values, loaded by serverless.yml for the staging
+# stage only. Keeping them in a per-stage file matters: Serverless
+# resolves every ${ssm:...} variable it can see in serverless.yml,
+# including params declared for the other stage, so a staging
+# deploy used to fail trying to read /production/... parameters
+# that do not exist in the staging account.
+environment:
+  REGION: ${self:provider.region}
+  DJANGO_SECRET_KEY: ${ssm:/staging/django/secret-key}
+  DJANGO_SUPERUSER_USERNAME: ${ssm:/staging/django/superuser-username}
+  DJANGO_SUPERUSER_EMAIL: ${ssm:/staging/django/superuser-email}
+  # Optional custom domain host, added as an exact ALLOWED_HOSTS
+  # entry. The regional Function URL wildcard in the settings
+  # covers the default host, so the first deploy works with no
+  # host configured here.
+  DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, ''}
+  DJANGO_SUPERUSER_PASSWORD: ${ssm:/staging/django/superuser-password}
+  AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/storage}
+  SQLITE_PATH: /mnt/db/db.sqlite3
+# SQLite database on EFS, mounted at /mnt/db (see infra/staging).
+# Serverless Framework expects a single object here, not a list;
+# it wraps it into CloudFormation FileSystemConfigs itself.
+fileSystemConfig:
+  arn: ${ssm:/staging/efs/access-point-arn}
+  localMountPath: /mnt/db

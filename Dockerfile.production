@@ -1,8 +1,8 @@
-FROM public.ecr.aws/lambda/python:3.8
+FROM public.ecr.aws/lambda/python:3.13
 
-ENV PYTHONDONTWRITEBYTECODE 1
-ENV PYTHONUNBUFFERED 1
-ENV DJANGO_SETTINGS_MODULE django_lambda.production
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV DJANGO_SETTINGS_MODULE=django_lambda.production
 
 WORKDIR /${LAMBDA_TASK_ROOT}
 
@@ -11,26 +11,13 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY manage.py .
-COPY .env.production .
 COPY django_lambda ./django_lambda
 COPY app ./app
 COPY templates ./templates
 COPY static ./static
 
-RUN yum install -y \
-    gcc \
-    mariadb-devel \
-    python3-devel \
-    libffi-devel \
-    openssl-devel
-RUN pip install pymysql
-COPY _sqlite3.so .
+# collectstatic runs after deploy via the management command invocation
+# (see README), so this build needs no secrets, network or database.
+RUN python manage.py test --settings=django_lambda.test
 
-RUN python manage.py collectstatic --noinput
-RUN python manage.py makemigrations
-RUN python manage.py migrate
-RUN DJANGO_SUPERUSER_USERNAME=${DJANGO_SUPERUSER_USERNAME:-admin}
-RUN python manage.py createsuperuser --noinput || true
-RUN python manage.py test
-
-CMD ["django_lambda.wsgi.handler"]
+CMD ["django_lambda.entrypoint.handler"]

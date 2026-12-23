@@ -1,50 +1,22 @@
 service: django-lambda
 
-params:
-  staging:
-    DOCKERFILE: Dockerfile.staging
-    VPC:
-      securityGroupIds: []
-      subnetIds: []
-  production:
-    DOCKERFILE: Dockerfile.production
-    VPC:
-      securityGroupIds:
-        - ${ssm:/production/vpc/security-group-id, ''}
-      subnetIds: ${ssm:/production/vpc/public-subnets, ''}
-
-useDotenv: true
-
+# Secrets live in SSM Parameter Store (created by Terraform) and are
+# injected as environment variables at deploy time through the ${ssm:...}
+# references below. They are never baked into the container image and never
+# copied by hand. Deploy-time injection is deliberate: the function runs in
+# a VPC without NAT, so it cannot reach SSM at runtime without a paid
+# interface endpoint. Whoever deploys reads SSM from outside the VPC.
 custom:
+  # Per-stage values (environment, EFS config) live in
+  # serverless/<stage>.yml and only the deployed stage's file is
+  # loaded. Declaring both stages' ${ssm:...} references in this
+  # file made every deploy resolve the other stage's parameters
+  # too, which fails when the stages live in different AWS
+  # accounts, as staging and production do here.
+  stageConfig: ${file(./serverless/${sls:stage}.yml)}
   prune:
     automatic: true
     number: ${env:VERSION_RETENTION_NUMBER, 3}
-  required_envs:
-    staging:
-      env:
-        - DJANGO_SECRET_KEY
-        - DJANGO_SUPERUSER_PASSWORD
-        - DJANGO_SUPERUSER_EMAIL
-        - AWS_S3_BUCKET_DB
-        - AWS_S3_ACCESS_KEY
-        - AWS_S3_ACCESS_SECRET
-    production:
-      env:
-        - DJANGO_SECRET_KEY
-        - DJANGO_SUPERUSER_PASSWORD
-        - DJANGO_SUPERUSER_EMAIL
-        - AWS_S3_BUCKET_NAME
-        - AWS_S3_CUSTOM_DOMAIN
-        - AWS_S3_ACCESS_KEY
-        - AWS_S3_ACCESS_SECRET
-        - RDS_MYSQL_DB_HOST
-        - RDS_MYSQL_DB_NAME
-        - RDS_MYSQL_DB_USER
-        - RDS_MYSQL_DB_PASSWORD
-  dotenv:
-    logging: false
-    include: []
-    required: ${self:custom.required_envs.${self:provider.stage}}
   alerts: ${file(alerts.yml)}
 
 provider:
@@ -54,28 +26,72 @@ provider:
   logRetentionInDays: ${env:LOG_RETENTION_DAYS, 7}
   stackTags:
     service: ${self:service}
+  # Execution role created by Terraform: S3 access scoped to this
+  # environment's bucket, no IAM user and no long-lived access keys.
+  iam:
+    role: ${ssm:/${sls:stage}/lambda/role-arn}
   ecr:
     images:
       django_lambda:
         path: "."
-        file: ${param:DOCKERFILE}
-  environment:
-    DEBUG: 0
-    DJANGO_ALLOWED_HOST: .lambda-url.${self:provider.region}.on.aws
+        file: Dockerfile.${sls:stage}
+        # Recent Docker versions attach a provenance attestation by
+        # default, wrapping the image in an OCI index that Lambda
+        # rejects ("image manifest ... is not supported").
+        # Serverless Framework v3 has no provenance option, so the
+        # deploy must run with BUILDX_NO_DEFAULT_ATTESTATIONS=1 in
+        # the environment; the Deploy workflow sets it, and manual
+        # deploys need it too (see README).
+  environment: ${self:custom.stageConfig.environment}
 
 functions:
   - app:
       image: django_lambda
-      memorySize: 256
-      timeout: 900
+      # 512 MB also buys proportionally more CPU, which shortens cold
+      # starts and image uploads; Lambda bills per GB-second, so raise
+      # or lower it as a measured performance/cost decision.
+      memorySize: 512
+      # 30 s is plenty for a Django page and caps the cost/abuse of a
+      # public URL. Raise it only for a known long-running view.
+      timeout: 30
       url:
-        cors: true
-      vpc: ${param:VPC}
+        # CORS is off by default: the Admin and the example pages are
+        # same-origin. If a browser frontend on another origin must call
+        # this function, enable CORS with that explicit origin only:
+        # cors:
+        #   allowedOrigins:
+        #     - https://example.com
+        #   allowedMethods:
+        #     - GET
+        #     - POST
+        #   allowedHeaders:
+        #     - Content-Type
+        #     - X-CSRFToken
+        #   allowCredentials: true
+        cors: false
+      vpc:
+        securityGroupIds:
+          - ${ssm:/${sls:stage}/vpc/lambda-security-group-id}
+        subnetIds: ${ssm:/${sls:stage}/vpc/private-subnets}
+      fileSystemConfig: ${self:custom.stageConfig.fileSystemConfig}
 
 package:
   individually: true
 
 plugins:
   - serverless-prune-plugin
-  - serverless-dotenv-plugin
   - serverless-plugin-aws-alerts
+
+resources:
+  Resources:
+    # Public Function URLs require both lambda:InvokeFunctionUrl
+    # and lambda:InvokeFunction resource permissions. Serverless
+    # Framework v3 only creates the InvokeFunctionUrl one, so the
+    # InvokeFunction permission is declared here; without it the
+    # URL answers 403 Forbidden.
+    AppLambdaInvokePermission:
+      Type: AWS::Lambda::Permission
+      Properties:
+        Action: lambda:InvokeFunction
+        Principal: "*"
+        FunctionName: !Ref AppLambdaFunction

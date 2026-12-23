@@ -10,18 +10,6 @@ resource "aws_ssm_parameter" "cloudfront_url" {
   value = aws_cloudfront_distribution.storage_files_distribution.domain_name
 }
 
-resource "aws_ssm_parameter" "access_key" {
-  name  = "/production/s3-user/access-key"
-  type  = "SecureString"
-  value = aws_iam_access_key.s3_user_access_key.id
-}
-
-resource "aws_ssm_parameter" "access_secret" {
-  name  = "/production/s3-user/access-secret"
-  type  = "SecureString"
-  value = aws_iam_access_key.s3_user_access_key.secret
-}
-
 resource "aws_ssm_parameter" "db_endpoint" {
   name  = "/production/database/endpoint"
   type  = "String"
@@ -46,16 +34,16 @@ resource "aws_ssm_parameter" "db_password" {
   value = random_string.db_password.result
 }
 
-resource "aws_ssm_parameter" "subnet_id" {
-  name  = "/production/vpc/public-subnets"
+resource "aws_ssm_parameter" "private_subnets" {
+  name  = "/production/vpc/private-subnets"
   type  = "StringList"
-  value = join(",", module.vpc.public_subnets)
+  value = join(",", aws_subnet.private[*].id)
 }
 
-resource "aws_ssm_parameter" "security_group_id" {
-  name  = "/production/vpc/security-group-id"
+resource "aws_ssm_parameter" "lambda_security_group_id" {
+  name  = "/production/vpc/lambda-security-group-id"
   type  = "String"
-  value = aws_security_group.main.id
+  value = aws_security_group.lambda.id
 }
 
 resource "random_string" "django_secret_key" {
@@ -67,13 +55,13 @@ resource "random_string" "django_secret_key" {
 }
 
 resource "aws_ssm_parameter" "django_secret_key" {
-  name  = "/production/django-secret-key"
+  name  = "/production/django/secret-key"
   type  = "SecureString"
   value = random_string.django_secret_key.result
 }
 
 resource "random_string" "django_superuser_password" {
-  length  = 8
+  length  = 20
   special = false
   upper   = true
   lower   = true
@@ -84,4 +72,22 @@ resource "aws_ssm_parameter" "django_superuser_password" {
   name  = "/production/django/superuser-password"
   type  = "SecureString"
   value = random_string.django_superuser_password.result
+}
+
+resource "aws_ssm_parameter" "lambda_role_arn" {
+  name  = "/production/lambda/role-arn"
+  type  = "String"
+  value = aws_iam_role.lambda.arn
+}
+
+resource "aws_ssm_parameter" "django_superuser_username" {
+  name  = "/production/django/superuser-username"
+  type  = "String"
+  value = var.django_superuser_username
+}
+
+resource "aws_ssm_parameter" "django_superuser_email" {
+  name  = "/production/django/superuser-email"
+  type  = "String"
+  value = var.django_superuser_email
 }

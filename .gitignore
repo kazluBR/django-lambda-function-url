@@ -2,12 +2,20 @@
 __pycache__
 db.sqlite3
 env
+.env
 .env.*
+!.env.example
 node_modules
-package-lock.json
 media
 .serverless
-.terraform*
+.terraform/
+*.tfplan
 terraform.tfstate*
 terraform.tfvars
 .infracost
+
+# Optional Floci local harness working copies and logs
+local/.work/
+
+# Rendered OIDC bootstrap policies (account-specific values)
+infra/github-oidc/*.rendered.json

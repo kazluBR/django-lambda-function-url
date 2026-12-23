@@ -1,62 +1,88 @@
-import environ
 import os
-import sys
+
 from .settings import *
 
-import pymysql
-pymysql.install_as_MySQLdb()
-
-env = environ.Env()
-env.read_env(str(BASE_DIR / ".env.production"))
-
+# Configuration arrives as environment variables injected at deploy time
+# from SSM Parameter Store (see serverless.yml). No .env file is baked into
+# the image and no secret is copied by hand. S3 access uses the Lambda
+# execution role, so there are no access keys to configure.
 REGION = os.environ.get("REGION", "us-east-1")
 
-DEBUG = os.environ.get("DEBUG", "0") == "1"
+# DEBUG is forced off outside local development: no environment
+# variable can turn it on in a deployed environment.
+DEBUG = False
 
 LOCAL = False
 
-SECRET_KEY = env("DJANGO_SECRET_KEY")
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
-ALLOWED_HOSTS = [os.environ.get("DJANGO_ALLOWED_HOST", f".lambda-url.{REGION}.on.aws")]
+# Regional Function URL wildcard: any Function URL host in this
+# region is accepted, so the first deploy works immediately, with no
+# placeholder-host 400 and no manual redeploy once the real host is
+# known. The trade-off is deliberate and documented in the README:
+# another Function URL in the region pointing at this function would
+# also pass the Host check, which is a low practical risk here
+# because reaching this function still requires its own URL. Never
+# widen this to "*" or another region. A custom domain is added as
+# an exact host through DJANGO_ALLOWED_HOST; the old placeholder
+# value is ignored so existing workflow variables keep working.
+ALLOWED_HOSTS = [f".lambda-url.{REGION}.on.aws"]
+CSRF_TRUSTED_ORIGINS = [f"https://*.lambda-url.{REGION}.on.aws"]
+_custom_host = os.environ.get("DJANGO_ALLOWED_HOST", "").strip()
+if _custom_host and _custom_host != "placeholder.invalid":
+    ALLOWED_HOSTS.append(_custom_host)
+    CSRF_TRUSTED_ORIGINS.append(f"https://{_custom_host}")
 
 INSTALLED_APPS += ["storages"]
 
-AWS_ACCESS_KEY_ID = env("AWS_S3_ACCESS_KEY")
-AWS_SECRET_ACCESS_KEY = env("AWS_S3_ACCESS_SECRET")
 AWS_DEFAULT_REGION = REGION
-
-AWS_STORAGE_BUCKET_NAME = env("AWS_S3_BUCKET_NAME")
-AWS_S3_CUSTOM_DOMAIN = env("AWS_S3_CUSTOM_DOMAIN")
+AWS_STORAGE_BUCKET_NAME = os.environ["AWS_S3_BUCKET_NAME"]
+AWS_S3_CUSTOM_DOMAIN = os.environ["AWS_S3_CUSTOM_DOMAIN"]
 AWS_DEFAULT_ACL = None
 AWS_S3_OBJECT_PARAMETERS = {
     "CacheControl": "max-age=86400",
 }
 
-AWS_LOCATION = "static"
-STATICFILES_STORAGE = "storages.backends.s3boto3.S3Boto3Storage"
-STATIC_URL = "https://%s/%s/" % (AWS_S3_CUSTOM_DOMAIN, AWS_LOCATION)
-
-PUBLIC_MEDIA_LOCATION = "media"
-DEFAULT_FILE_STORAGE = "django_lambda.utils.PublicMediaStorage"
-MEDIA_URL = "https://%s/%s/" % (AWS_S3_CUSTOM_DOMAIN, PUBLIC_MEDIA_LOCATION)
+STORAGES = {
+    "default": {
+        "BACKEND": "django_lambda.utils.PublicMediaStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "location": "static",
+        },
+    },
+}
+STATIC_URL = "https://%s/static/" % AWS_S3_CUSTOM_DOMAIN
+MEDIA_URL = "https://%s/media/" % AWS_S3_CUSTOM_DOMAIN
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.mysql",
-        "HOST": env("RDS_MYSQL_DB_HOST"),
-        "NAME": env("RDS_MYSQL_DB_NAME"),
-        "USER": env("RDS_MYSQL_DB_USER"),
-        "PASSWORD": env("RDS_MYSQL_DB_PASSWORD"),
-        "PORT": env("DB_PORT", default="3306"),
-        "TEST": {
-            "NAME": BASE_DIR / "db.sqlite3",
-        },
+        "ENGINE": "django.db.backends.postgresql",
+        "HOST": os.environ["RDS_POSTGRES_DB_HOST"],
+        "NAME": os.environ["RDS_POSTGRES_DB_NAME"],
+        "USER": os.environ["RDS_POSTGRES_DB_USER"],
+        "PASSWORD": os.environ["RDS_POSTGRES_DB_PASSWORD"],
+        "PORT": os.environ.get("DB_PORT", "5432"),
     }
 }
 
-if "test" in sys.argv:
-    DATABASES["default"] = {
-        "ENGINE": "django.db.backends.sqlite3",
-    }
+# Hardening defaults for the public Function URL. The Function URL only
+# serves HTTPS, so secure cookies, HSTS and the SSL redirect are free to
+# enable. SECURE_PROXY_SSL_HEADER trusts the X-Forwarded-Proto header set
+# by the Function URL front door, which is the only way in.
+SECURE_SSL_REDIRECT = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = True
+SECURE_HSTS_SECONDS = 31536000
+SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+# HSTS preload is not applicable: it requires submitting your own domain
+# to the browser preload lists, and the default host is an AWS-owned
+# lambda-url domain. Enable SECURE_HSTS_PRELOAD only with a custom domain
+# you control, after reading the Django deployment checklist.
+SILENCED_SYSTEM_CHECKS = ["security.W021"]
+X_FRAME_OPTIONS = "DENY"
 
-LOGGING["root"]["level"] = "DEBUG" if DEBUG else "INFO"
+LOGGING["root"]["level"] = "INFO"

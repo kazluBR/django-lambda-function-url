@@ -1,0 +1,121 @@
+name: CI
+
+# Pull request CI only: no AWS credentials, no secrets and no deploy.
+# The deploy pipeline is a separate workflow and is not changed here.
+on:
+  pull_request:
+    branches:
+      - staging
+      - master
+  push:
+    branches:
+      - staging
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  django:
+    name: Django tests and deployment checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run Django tests
+        run: python manage.py test --settings=django_lambda.test
+
+      - name: Check staging deployment settings
+        env:
+          REGION: us-east-1
+          DJANGO_SECRET_KEY: ci-only-not-a-secret-0123456789-abcdefghijklmnopqrstuvwxyz
+          DJANGO_ALLOWED_HOST: ci.invalid
+          AWS_S3_BUCKET_NAME: ci-only-not-a-real-bucket
+          SQLITE_PATH: /tmp/ci-staging.sqlite3
+        run: python manage.py check --deploy --settings=django_lambda.staging
+
+      - name: Check production deployment settings
+        env:
+          REGION: us-east-1
+          DJANGO_SECRET_KEY: ci-only-not-a-secret-0123456789-abcdefghijklmnopqrstuvwxyz
+          DJANGO_ALLOWED_HOST: ci.invalid
+          AWS_S3_BUCKET_NAME: ci-only-not-a-real-bucket
+          AWS_S3_CUSTOM_DOMAIN: ci.invalid
+          RDS_POSTGRES_DB_HOST: ci.invalid
+          RDS_POSTGRES_DB_NAME: ci_only
+          RDS_POSTGRES_DB_USER: ci_only
+          RDS_POSTGRES_DB_PASSWORD: ci-only-not-a-password
+        run: python manage.py check --deploy --settings=django_lambda.production
+
+  terraform:
+    name: Terraform ${{ matrix.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        environment:
+          - staging
+          - production
+    defaults:
+      run:
+        working-directory: infra/${{ matrix.environment }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Initialize Terraform without a backend
+        run: terraform init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate Terraform configuration
+        run: terraform validate
+
+  docker:
+    name: Docker image ${{ matrix.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        environment:
+          - staging
+          - production
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build ${{ matrix.environment }} image
+        run: docker build --file Dockerfile.${{ matrix.environment }} --tag django-lambda-function-url:${{ matrix.environment }}-ci .
