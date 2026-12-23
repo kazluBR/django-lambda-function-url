@@ -15,7 +15,7 @@ environment:
   # host configured here.
   DJANGO_ALLOWED_HOST: ${env:DJANGO_ALLOWED_HOST, ''}
   DJANGO_SUPERUSER_PASSWORD: ${ssm:/staging/django/superuser-password}
-  AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/db}
+  AWS_S3_BUCKET_NAME: ${ssm:/staging/bucket/storage}
   SQLITE_PATH: /mnt/db/db.sqlite3
 # SQLite database on EFS, mounted at /mnt/db (see infra/staging).
 # Serverless Framework expects a single object here, not a list;

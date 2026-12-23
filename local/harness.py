@@ -49,7 +49,7 @@ STAGES = ("staging", "production")
 # parameter is a Terraform resource of the same stage, so it must
 # be read before that stage is destroyed.
 STAGE_BUCKET_PARAMETERS = {
-    "staging": "/staging/bucket/db",
+    "staging": "/staging/bucket/storage",
     "production": "/production/bucket/storage",
 }
 FLOCI_IMAGE = "floci/floci:2.6.0"
