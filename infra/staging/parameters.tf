@@ -1,7 +1,7 @@
 resource "aws_ssm_parameter" "bucket_db_name" {
-  name  = "/staging/bucket/db"
+  name  = "/staging/bucket/storage"
   type  = "String"
-  value = aws_s3_bucket.sqlite_db.bucket
+  value = aws_s3_bucket.storage_files.bucket
 }
 
 resource "random_string" "django_secret_key" {

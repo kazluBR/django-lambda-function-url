@@ -2,7 +2,7 @@ locals {
   region       = "us-east-1"
   service_name = "django-lambda"
   stage        = "staging"
-  bucket_name  = "django-lambda-bucket-db"
+  bucket_name  = "django-lambda-bucket-storage"
 }
 
 provider "aws" {
@@ -22,20 +22,22 @@ resource "random_string" "suffix" {
   upper   = false
 }
 
-resource "aws_s3_bucket" "sqlite_db" {
+# Media storage. The database is the SQLite file on EFS;
+# this bucket only holds uploaded files, like production.
+resource "aws_s3_bucket" "storage_files" {
   bucket = "${local.bucket_name}-${local.stage}-${random_string.suffix.result}"
 }
 
-resource "aws_s3_bucket_public_access_block" "sqlite_db_access" {
-  bucket                  = aws_s3_bucket.sqlite_db.id
+resource "aws_s3_bucket_public_access_block" "storage_files_access" {
+  bucket                  = aws_s3_bucket.storage_files.id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
 }
 
-resource "aws_s3_bucket_ownership_controls" "sqlite_db_access_ownership" {
-  bucket = aws_s3_bucket.sqlite_db.id
+resource "aws_s3_bucket_ownership_controls" "storage_files_access_ownership" {
+  bucket = aws_s3_bucket.storage_files.id
 
   rule {
     object_ownership = "BucketOwnerEnforced"
@@ -77,8 +79,8 @@ data "aws_iam_policy_document" "lambda_s3" {
       "s3:ListBucket",
     ]
     resources = [
-      "arn:aws:s3:::${aws_s3_bucket.sqlite_db.bucket}",
-      "arn:aws:s3:::${aws_s3_bucket.sqlite_db.bucket}/*",
+      "arn:aws:s3:::${aws_s3_bucket.storage_files.bucket}",
+      "arn:aws:s3:::${aws_s3_bucket.storage_files.bucket}/*",
     ]
   }
 }

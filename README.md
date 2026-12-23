@@ -687,7 +687,7 @@ Then, in this order:
 
 3. **Empty the environment bucket** (media in staging, static/media in
    production), or Terraform will refuse to delete a non-empty bucket.
-   Find its name in the AWS console or in SSM (`/staging/bucket/db`,
+   Find its name in the AWS console or in SSM (`/staging/bucket/storage`,
    `/production/bucket/storage`), then:
 
    ```bash
