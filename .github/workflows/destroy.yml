@@ -1,0 +1,173 @@
+name: Destroy
+
+# Manual teardown of one environment, the reverse of the Deploy
+# workflow. It only runs by workflow_dispatch, requires typing the
+# stage name as confirmation, and uses the same GitHub environment
+# (and its protection rules) as the deploy, so production can
+# require reviewer approval before anything is deleted.
+#
+# Order matters and mirrors the manual teardown:
+#   1. `sls remove` deletes the Serverless stack (function,
+#      Function URL, alerts, deployment bucket).
+#   2. The application storage bucket is emptied, because
+#      Terraform cannot delete a non-empty bucket.
+#   3. `terraform destroy` deletes the infrastructure (database,
+#      network, SSM parameters, roles).
+#
+# What deliberately survives: the Terraform state bucket, the
+# GitHub OIDC deploy role and the GitHub environment variables.
+# They are the one-time bootstrap, and keeping them makes the
+# next deploy a single dispatch.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Environment to destroy (staging from the staging branch, production from master)
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      confirm:
+        description: Type the stage name again to confirm the teardown
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+# One teardown per branch at a time, never cancelled mid-run:
+# interrupting Terraform or Serverless while deleting can leave
+# the environment half-destroyed.
+concurrency:
+  group: destroy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    name: Destroy ${{ inputs.stage }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.stage }}
+    env:
+      STAGE: ${{ inputs.stage }}
+      CONFIRM: ${{ inputs.confirm }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+    steps:
+      - name: Check confirmation, branch, stage and required variables
+        run: |
+          set -euo pipefail
+          test "$CONFIRM" = "$STAGE" || {
+            echo "::error::Confirmation does not match the stage. Type '$STAGE' to confirm."
+            exit 1
+          }
+          case "$STAGE" in
+            staging)
+              test "$GITHUB_REF" = "refs/heads/staging" || {
+                echo "::error::Destroy staging from the staging branch, not $GITHUB_REF."
+                exit 1
+              }
+              ;;
+            production)
+              test "$GITHUB_REF" = "refs/heads/master" || {
+                echo "::error::Destroy production from the master branch, not $GITHUB_REF."
+                exit 1
+              }
+              ;;
+            *)
+              echo "::error::Unknown stage: $STAGE"
+              exit 1
+              ;;
+          esac
+          test -n "$AWS_ROLE_ARN" || {
+            echo "::error::Set the AWS_ROLE_ARN variable in the $STAGE GitHub environment."
+            exit 1
+          }
+          test -n "$TF_STATE_BUCKET" || {
+            echo "::error::Set the TF_STATE_BUCKET variable in the $STAGE GitHub environment."
+            exit 1
+          }
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Install Serverless Framework
+        run: npm ci
+
+      # Serverless first: the function lives in the VPC Terraform
+      # created, so the stack must go before the network can.
+      # If the stack is already gone, keep going: teardown is
+      # meant to be safe to re-run.
+      - name: Serverless remove
+        run: |
+          set -uo pipefail
+          if aws cloudformation describe-stacks \
+              --stack-name "django-lambda-$STAGE" \
+              --region "$AWS_REGION" >/dev/null 2>&1; then
+            npx sls remove --stage "$STAGE" --region "$AWS_REGION" --verbose
+          else
+            echo "Stack django-lambda-$STAGE not found, skipping sls remove."
+          fi
+
+      # Terraform cannot delete a non-empty bucket. The bucket
+      # name is read from the SSM parameter Terraform published;
+      # if it is already gone, there is nothing to empty.
+      - name: Empty the application storage bucket
+        run: |
+          set -uo pipefail
+          BUCKET="$(aws ssm get-parameter \
+            --name "/$STAGE/bucket/storage" \
+            --region "$AWS_REGION" \
+            --query Parameter.Value --output text 2>/dev/null || true)"
+          if [ -n "$BUCKET" ] && [ "$BUCKET" != "None" ]; then
+            echo "Emptying s3://$BUCKET"
+            aws s3 rm "s3://$BUCKET" --recursive --region "$AWS_REGION" || true
+          else
+            echo "No storage bucket parameter found, skipping."
+          fi
+
+      - name: Terraform init with remote S3 state
+        working-directory: infra/${{ inputs.stage }}
+        run: |
+          terraform init -input=false -lockfile=readonly \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=$STAGE/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform destroy
+        working-directory: infra/${{ inputs.stage }}
+        run: terraform destroy -input=false -auto-approve
+
+      - name: Report what survives
+        run: |
+          echo "Teardown of $STAGE finished."
+          echo "Kept on purpose: state bucket $TF_STATE_BUCKET,"
+          echo "the GitHub OIDC deploy role and the $STAGE"
+          echo "GitHub environment variables, so the next deploy"
+          echo "is a single dispatch."

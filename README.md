@@ -674,6 +674,26 @@ it idle.
 
 Teardown is per environment. Back up anything you care about first:
 the production database, media uploads, and the staging SQLite file.
+
+### With the Destroy workflow
+
+If you deployed with the GitHub workflow, teardown is also a
+workflow: **Actions, Destroy, Run workflow**. Choose the stage
+(staging from the `staging` branch, production from `master`) and
+type the stage name again to confirm. It runs the same order as
+the manual path below: `sls remove`, empty the application
+storage bucket, then `terraform destroy`, using the same GitHub
+environment and OIDC role as the deploy. Add required reviewers
+to the production environment protection rules if you want a
+second pair of eyes before production is deleted.
+
+The state bucket, the OIDC deploy role and the GitHub environment
+variables survive on purpose: they are the one-time bootstrap, and
+keeping them makes the next deploy a single dispatch. Remove them
+manually only when you will not deploy again (step 6 below).
+
+### Manually
+
 Then, in this order:
 
 1. **Disable the Deploy workflow** in the GitHub Actions tab, so
