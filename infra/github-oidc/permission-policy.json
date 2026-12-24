@@ -15,7 +15,8 @@
       "Action": [
         "s3:GetObject",
         "s3:PutObject",
-        "s3:DeleteObject"
+        "s3:DeleteObject",
+        "s3:DeleteObjects"
       ],
       "Resource": [
         "arn:aws:s3:::<STATE_BUCKET>/<STAGE>/terraform.tfstate",
@@ -121,7 +122,9 @@
         "s3:GetBucketLogging",
         "s3:GetBucketNotification",
         "s3:GetBucketRequestPayment",
-        "s3:GetBucketObjectLockConfiguration"
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:DeleteObject",
+        "s3:DeleteObjects"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-bucket-*",
@@ -144,7 +147,9 @@
         "iam:ListRolePolicies",
         "iam:TagRole",
         "iam:UntagRole",
-        "iam:ListRoleTags"
+        "iam:ListRoleTags",
+        "iam:ListInstanceProfilesForRole",
+        "iam:RemoveRoleFromInstanceProfile"
       ],
       "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/django-lambda-lambda-<STAGE>"
     },
@@ -283,7 +288,8 @@
         "ecr:GetRepositoryPolicy",
         "ecr:SetRepositoryPolicy",
         "ecr:DeleteRepositoryPolicy",
-        "ecr:DescribeImages"
+        "ecr:DescribeImages",
+        "ecr:DeleteRepository"
       ],
       "Resource": [
         "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/serverless-django-lambda*",
@@ -320,7 +326,9 @@
         "s3:GetBucketCORS",
         "s3:GetBucketRequestPayment",
         "s3:GetBucketObjectLockConfiguration",
-        "s3:PutBucketTagging"
+        "s3:PutBucketTagging",
+        "s3:DeleteObjects",
+        "s3:DeleteBucketPolicy"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucke*",
