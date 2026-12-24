@@ -27,6 +27,23 @@ class HelloTest(TestCase):
         self.assertEqual(response.context["name"], "test")
 
 
+class CategoryShowcaseTest(TestCase):
+    def test_empty_state(self):
+        response = self.client.get(reverse("app:hello"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No categories yet")
+
+    def test_lists_categories(self):
+        Category.objects.create(name="Books", description="Reading list")
+        Category.objects.create(name="Games")
+        response = self.client.get(reverse("app:hello"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Books")
+        self.assertContains(response, "Reading list")
+        self.assertContains(response, "Games")
+        self.assertNotContains(response, "No categories yet")
+
+
 class CategoryImageUploadTest(TestCase):
     def test_image_upload(self):
         buffer = io.BytesIO()
