@@ -15,7 +15,8 @@
       "Action": [
         "s3:GetObject",
         "s3:PutObject",
-        "s3:DeleteObject"
+        "s3:DeleteObject",
+        "s3:DeleteObjects"
       ],
       "Resource": [
         "arn:aws:s3:::<STATE_BUCKET>/<STAGE>/terraform.tfstate",
@@ -320,7 +321,8 @@
         "s3:GetBucketCORS",
         "s3:GetBucketRequestPayment",
         "s3:GetBucketObjectLockConfiguration",
-        "s3:PutBucketTagging"
+        "s3:PutBucketTagging",
+        "s3:DeleteObjects"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucke*",
