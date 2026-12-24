@@ -1,14 +1,15 @@
-# Weekly dependency updates, proposed as reviewable pull requests against
-# staging. Patch and minor updates are grouped where the ecosystem supports
-# grouping; major updates stay separate so they get individual review.
+# Monthly dependency updates, proposed as reviewable pull requests against
+# staging. Patch and minor updates are grouped; major updates are ignored
+# in every ecosystem and only happen as an explicit manual decision (for
+# example moving to a new Django LTS). Security alerts still surface
+# separately; a major security fix is a manual call.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: "/"
     target-branch: staging
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       python-patch-and-minor:
@@ -17,13 +18,16 @@ updates:
         update-types:
           - patch
           - minor
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: "/"
     target-branch: staging
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       actions-patch-and-minor:
@@ -32,6 +36,10 @@ updates:
         update-types:
           - patch
           - minor
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: terraform
     directories:
@@ -39,8 +47,7 @@ updates:
       - "/infra/production"
     target-branch: staging
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       terraform-patch-and-minor:
@@ -49,14 +56,17 @@ updates:
         update-types:
           - patch
           - minor
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   # Dockerfile.staging and Dockerfile.production both live in the root.
   - package-ecosystem: docker
     directory: "/"
     target-branch: staging
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       docker-patch-and-minor:
@@ -65,13 +75,16 @@ updates:
         update-types:
           - patch
           - minor
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: npm
     directory: "/"
     target-branch: staging
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     open-pull-requests-limit: 5
     groups:
       npm-patch-and-minor:
@@ -81,6 +94,9 @@ updates:
           - patch
           - minor
     ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
       # Serverless Framework v3 is a deliberate template decision: it still
       # works for this use case and avoids the v4 account and licensing flow.
       # Do not propose v4 or later; revisit this only as an explicit decision.
