@@ -323,8 +323,8 @@
         "s3:PutBucketTagging"
       ],
       "Resource": [
-        "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*",
-        "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucket-*/*"
+        "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucke*",
+        "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucke*/*"
       ]
     },
     {
