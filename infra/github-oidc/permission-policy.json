@@ -147,7 +147,9 @@
         "iam:ListRolePolicies",
         "iam:TagRole",
         "iam:UntagRole",
-        "iam:ListRoleTags"
+        "iam:ListRoleTags",
+        "iam:ListInstanceProfilesForRole",
+        "iam:RemoveRoleFromInstanceProfile"
       ],
       "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/django-lambda-lambda-<STAGE>"
     },
