@@ -322,7 +322,8 @@
         "s3:GetBucketRequestPayment",
         "s3:GetBucketObjectLockConfiguration",
         "s3:PutBucketTagging",
-        "s3:DeleteObjects"
+        "s3:DeleteObjects",
+        "s3:DeleteBucketPolicy"
       ],
       "Resource": [
         "arn:aws:s3:::django-lambda-<STAGE>-serverlessdeploymentbucke*",
