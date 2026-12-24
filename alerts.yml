@@ -5,12 +5,12 @@ topics:
     topic: ${self:service}-${self:provider.stage}-alerts-ok
     notifications:
       - protocol: email
-        endpoint: ${env:DJANGO_SUPERUSER_EMAIL, ''}
+        endpoint: ${ssm:/${sls:stage}/django/superuser-email}
   alarm:
     topic: ${self:service}-${self:provider.stage}-alerts-alarm
     notifications:
       - protocol: email
-        endpoint: ${env:DJANGO_SUPERUSER_EMAIL, ''}
+        endpoint: ${ssm:/${sls:stage}/django/superuser-email}
 definitions:
   url4xxError:
     description: "${self:provider.stage}-${self:service} app 4XXError - ERROR"
