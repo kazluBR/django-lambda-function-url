@@ -286,7 +286,8 @@
         "ecr:GetRepositoryPolicy",
         "ecr:SetRepositoryPolicy",
         "ecr:DeleteRepositoryPolicy",
-        "ecr:DescribeImages"
+        "ecr:DescribeImages",
+        "ecr:DeleteRepository"
       ],
       "Resource": [
         "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/serverless-django-lambda*",
