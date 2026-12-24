@@ -4,7 +4,7 @@ locals {
   stage        = "production"
   bucket_name  = "django-lambda-bucket-storage"
   db_name      = "app"
-  db_user      = "admin"
+  db_user      = "django_app"
 }
 
 provider "aws" {
