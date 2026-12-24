@@ -73,7 +73,9 @@ functions:
         securityGroupIds:
           - ${ssm:/${sls:stage}/vpc/lambda-security-group-id}
         subnetIds: ${ssm:/${sls:stage}/vpc/private-subnets}
-      fileSystemConfig: ${self:custom.stageConfig.fileSystemConfig}
+      # null fallback: production has no EFS, and a null value
+      # at the source is treated as missing without it.
+      fileSystemConfig: ${self:custom.stageConfig.fileSystemConfig, null}
 
 package:
   individually: true
