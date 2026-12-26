@@ -93,9 +93,14 @@ if ($Teardown) {
     Write-Log "Deletes the deploy role, the OIDC provider, the state"
     Write-Log "bucket with all versions, and the '$Stage' GitHub environment."
     if (-not $Force) {
-        $state = & aws @AwsArgs s3 cp `
-            "s3://$StateBucket/$Stage/terraform.tfstate" - 2>$null |
-            Out-String
+        try {
+            $state = & aws @AwsArgs s3 cp `
+                "s3://$StateBucket/$Stage/terraform.tfstate" - 2>$null |
+                Out-String
+        } catch {
+            # No state file yet is fine; only managed resources block.
+            $state = ""
+        }
         if ($state -match '"mode": "managed"') {
             throw "Terraform state for '$Stage' still tracks resources. Run the Destroy workflow first, or pass -Force."
         }
@@ -107,7 +112,11 @@ if ($Teardown) {
             exit 0
         }
     }
-    & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    try {
+        & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    } catch {
+        # Missing role is the expected path on a re-run.
+    }
     if ($LASTEXITCODE -eq 0) {
         Write-Log "Deleting role $RoleName"
         & aws @AwsArgs iam delete-role-policy --role-name $RoleName `
@@ -118,8 +127,12 @@ if ($Teardown) {
         Write-Log "Role $RoleName already gone"
     }
     $providerArn = "arn:aws:iam::${AccountId}:oidc-provider/token.actions.githubusercontent.com"
-    & aws @AwsArgs iam get-open-id-connect-provider `
-        --open-id-connect-provider-arn $providerArn 2>$null | Out-Null
+    try {
+        & aws @AwsArgs iam get-open-id-connect-provider `
+            --open-id-connect-provider-arn $providerArn 2>$null | Out-Null
+    } catch {
+        # Missing provider is the expected path on a re-run.
+    }
     if ($LASTEXITCODE -eq 0) {
         Write-Log "Deleting GitHub OIDC provider"
         & aws @AwsArgs iam delete-open-id-connect-provider `
@@ -130,7 +143,11 @@ if ($Teardown) {
     } else {
         Write-Log "OIDC provider already gone"
     }
-    & aws @AwsArgs s3api head-bucket --bucket $StateBucket 2>$null | Out-Null
+    try {
+        & aws @AwsArgs s3api head-bucket --bucket $StateBucket 2>$null | Out-Null
+    } catch {
+        # Missing bucket is the expected path on a re-run.
+    }
     if ($LASTEXITCODE -eq 0) {
         Write-Log "Emptying and deleting state bucket $StateBucket"
         foreach ($field in @("Versions", "DeleteMarkers")) {
@@ -292,7 +309,11 @@ if ($existingProviders -match [regex]::Escape($providerArn)) {
 }
 
 try {
-    & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    try {
+        & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    } catch {
+        # Missing role is the expected path on a re-run.
+    }
 } catch {
     # Same Windows PowerShell 5.1 stderr behavior as above; a missing
     # role is the expected path here, checked through LASTEXITCODE.
