@@ -361,7 +361,9 @@
         "cloudwatch:UntagResource",
         "cloudwatch:ListTagsForResource",
         "sns:UntagResource",
-        "sns:ListTagsForResource"
+        "sns:ListTagsForResource",
+        "sns:GetSubscriptionAttributes",
+        "sns:SetSubscriptionAttributes"
       ],
       "Resource": "*"
     },

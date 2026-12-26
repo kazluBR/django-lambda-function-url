@@ -1,15 +1,25 @@
-# Production RDS alarms. The Lambda alarms live in alerts.yml
-# (Serverless plugin); the database is Terraform's, so its alarms
-# are too. Notifications go to the superuser email, the same
-# address the Lambda alerts use. Confirm the SNS subscription
-# email after the first deploy, or the alarms notify nobody.
+# Production alarms. One SNS topic for everything: Terraform
+# creates it with the email subscription, the RDS alarms below
+# use it directly, and the Serverless alerts plugin points the
+# Lambda alarms at the same topic through the SSM parameter.
+# Confirm the SNS subscription email after the first deploy,
+# or the alarms notify nobody.
 
-resource "aws_sns_topic" "rds_alerts" {
-  name = "django-lambda-production-rds-alerts"
+resource "aws_sns_topic" "alerts" {
+  name = "django-lambda-production-alerts-alarm"
 }
 
-resource "aws_sns_topic_subscription" "rds_alerts_email" {
-  topic_arn = aws_sns_topic.rds_alerts.arn
+# The Serverless alerts plugin reads this ARN and points the
+# Lambda alarms at the same topic, instead of creating a
+# second one with its own subscription.
+resource "aws_ssm_parameter" "alerts_topic_arn" {
+  name  = "/production/alerts/topic-arn"
+  type  = "String"
+  value = aws_sns_topic.alerts.arn
+}
+
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
   protocol  = "email"
   endpoint  = var.django_superuser_email
 }
@@ -30,7 +40,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_free_storage" {
     DBInstanceIdentifier = aws_db_instance.database.identifier
   }
 
-  alarm_actions = [aws_sns_topic.rds_alerts.arn]
+  alarm_actions = [aws_sns_topic.alerts.arn]
 }
 
 resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
@@ -49,7 +59,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
     DBInstanceIdentifier = aws_db_instance.database.identifier
   }
 
-  alarm_actions = [aws_sns_topic.rds_alerts.arn]
+  alarm_actions = [aws_sns_topic.alerts.arn]
 }
 
 resource "aws_cloudwatch_metric_alarm" "rds_connections" {
@@ -68,5 +78,5 @@ resource "aws_cloudwatch_metric_alarm" "rds_connections" {
     DBInstanceIdentifier = aws_db_instance.database.identifier
   }
 
-  alarm_actions = [aws_sns_topic.rds_alerts.arn]
+  alarm_actions = [aws_sns_topic.alerts.arn]
 }
