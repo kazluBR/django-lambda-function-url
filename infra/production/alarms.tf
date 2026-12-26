@@ -1,21 +1,12 @@
 # Production alarms. One SNS topic for everything: Terraform
 # creates it with the email subscription, the RDS alarms below
-# use it directly, and the Serverless alerts plugin points the
-# Lambda alarms at the same topic through the SSM parameter.
-# Confirm the SNS subscription email after the first deploy,
-# or the alarms notify nobody.
+# use it directly, and the Serverless alerts plugin references
+# the same deterministic topic name in alerts.yml. Confirm the
+# SNS subscription email after the first deploy, or the
+# alarms notify nobody.
 
 resource "aws_sns_topic" "alerts" {
   name = "django-lambda-production-alerts-alarm"
-}
-
-# The Serverless alerts plugin reads this ARN and points the
-# Lambda alarms at the same topic, instead of creating a
-# second one with its own subscription.
-resource "aws_ssm_parameter" "alerts_topic_arn" {
-  name  = "/production/alerts/topic-arn"
-  type  = "String"
-  value = aws_sns_topic.alerts.arn
 }
 
 resource "aws_sns_topic_subscription" "alerts_email" {
