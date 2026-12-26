@@ -179,6 +179,9 @@ try {
     Invoke-Aws s3api get-bucket-versioning --bucket $StateBucket | Write-Host
     Invoke-Aws s3api get-bucket-encryption --bucket $StateBucket | Write-Host
     Invoke-Aws s3api get-public-access-block --bucket $StateBucket | Write-Host
+    Invoke-Aws s3api put-bucket-tagging --bucket $StateBucket `
+        --tagging "TagSet=[{Key=Project,Value=django-lambda-function-url},{Key=Environment,Value=$Stage},{Key=ManagedBy,Value=bootstrap}]" |
+        Out-Null
 } finally {
     Remove-Item $encryptionFile -ErrorAction SilentlyContinue
 }
@@ -214,6 +217,16 @@ if ($LASTEXITCODE -eq 0) {
 }
 Invoke-Aws iam update-assume-role-policy --role-name $RoleName `
     --policy-document "file://$OidcDir/trust-policy.rendered.json" |
+    Out-Null
+
+Invoke-Aws iam tag-open-id-connect-provider `
+    --open-id-connect-provider-arn $providerArn `
+    --tags Key=Project,Value=django-lambda-function-url `
+    Key=Environment,Value=$Stage Key=ManagedBy,Value=bootstrap |
+    Out-Null
+Invoke-Aws iam tag-role --role-name $RoleName `
+    --tags Key=Project,Value=django-lambda-function-url `
+    Key=Environment,Value=$Stage Key=ManagedBy,Value=bootstrap |
     Out-Null
 
 Write-Log "Attaching permission policy to $RoleName"

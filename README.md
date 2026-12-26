@@ -805,6 +805,12 @@ can sign requests.
   deploy, or the alarms notify nobody. There is deliberately no 4xx
   alarm (bot and scanner 404s teach you to ignore alarms) and no
   recovery topic.
+- **Tags:** every resource carries `Project=django-lambda-function-url`,
+  `Environment=staging|production` and `ManagedBy` naming its creator
+  (`terraform`, `serverless-framework` or `bootstrap` for the state
+  bucket, OIDC provider and deploy role that survive teardown). To
+  split costs by tag in Cost Explorer, activate the keys first under
+  Billing, Cost allocation tags.
 - **Updates:** Dependabot opens weekly pull requests against
   `staging`, grouping patch/minor updates per ecosystem (pip, npm,
   Terraform, Docker, GitHub Actions) and keeping majors separate. It
