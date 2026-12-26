@@ -2,10 +2,10 @@ stages:
   - production
 topics:
   alarm:
-    # Created by Terraform (infra/production/alarms.tf) so the
-    # Lambda and RDS alarms share one topic and one confirmed
-    # subscription. The plugin only references it by ARN.
-    topic: ${ssm:/${sls:stage}/alerts/topic-arn}
+    # Same deterministic name Terraform creates in
+    # infra/production/alarms.tf, so the Lambda and RDS alarms
+    # share one topic and one confirmed subscription.
+    topic: ${self:service}-${sls:stage}-alerts-alarm
 definitions:
   url5xxError:
     description: "${self:provider.stage}-${self:service} app 5XXError - ERROR"
