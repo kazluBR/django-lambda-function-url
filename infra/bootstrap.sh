@@ -201,6 +201,8 @@ log "Verifying state bucket protections"
 aws "${AWS_ARGS[@]}" s3api get-bucket-versioning --bucket "$STATE_BUCKET"
 aws "${AWS_ARGS[@]}" s3api get-bucket-encryption --bucket "$STATE_BUCKET"
 aws "${AWS_ARGS[@]}" s3api get-public-access-block --bucket "$STATE_BUCKET"
+aws "${AWS_ARGS[@]}" s3api put-bucket-tagging --bucket "$STATE_BUCKET" \
+  --tagging "TagSet=[{Key=Project,Value=django-lambda-function-url},{Key=Environment,Value=$STAGE},{Key=ManagedBy,Value=bootstrap}]"
 
 # 2. GitHub OIDC provider and deploy role
 render_policies "$ACCOUNT_ID"
@@ -230,6 +232,14 @@ fi
 aws "${AWS_ARGS[@]}" iam update-assume-role-policy \
   --role-name "$ROLE_NAME" \
   --policy-document "file://$OIDC_DIR/trust-policy.rendered.json"
+
+aws "${AWS_ARGS[@]}" iam tag-open-id-connect-provider \
+  --open-id-connect-provider-arn "$PROVIDER_ARN" \
+  --tags Key=Project,Value=django-lambda-function-url \
+  Key=Environment,Value="$STAGE" Key=ManagedBy,Value=bootstrap
+aws "${AWS_ARGS[@]}" iam tag-role --role-name "$ROLE_NAME" \
+  --tags Key=Project,Value=django-lambda-function-url \
+  Key=Environment,Value="$STAGE" Key=ManagedBy,Value=bootstrap
 
 log "Attaching permission policy to $ROLE_NAME"
 aws "${AWS_ARGS[@]}" iam put-role-policy --role-name "$ROLE_NAME" \
