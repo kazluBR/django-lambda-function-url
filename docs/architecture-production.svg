@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" role="img" aria-labelledby="title desc">
   <title id="title">Production architecture</title>
-  <desc id="desc">Browser traffic reaches Django on Lambda through a Function URL. The function runs in private VPC subnets without a NAT gateway, connects to private RDS PostgreSQL 17, stores static and media files in private S3 through its execution role and the S3 gateway endpoint, and browsers read those files through CloudFront Origin Access Control. Terraform and Serverless Framework inject SSM secrets at deploy time.</desc>
+  <desc id="desc">Browser traffic reaches Django on Lambda through a Function URL. The function runs in private VPC subnets without a NAT gateway, connects to private RDS PostgreSQL 17, stores static and media files in private S3 through its execution role and the S3 gateway endpoint, and browsers read those files through CloudFront Origin Access Control. CloudWatch alarms for the function and RDS notify one SNS topic. Terraform and Serverless Framework inject SSM secrets at deploy time.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
@@ -26,7 +26,7 @@
 
   <rect class="bg" width="1200" height="675"/>
   <text class="title" x="48" y="58">Production architecture</text>
-  <text class="subtitle" x="48" y="88">Private PostgreSQL and S3, CloudFront for files, no NAT gateway</text>
+  <text class="subtitle" x="48" y="88">Private PostgreSQL and S3, CloudFront for files, CloudWatch alarms to SNS, no NAT gateway</text>
 
   <rect class="panel" x="40" y="118" width="1120" height="390" rx="18"/>
   <rect class="vpc" x="485" y="150" width="645" height="228" rx="16"/>
