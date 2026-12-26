@@ -5,7 +5,9 @@ topics:
     # Created by Terraform (infra/production/alarms.tf) so the
     # Lambda and RDS alarms share one topic and one confirmed
     # subscription. The plugin only references it by ARN.
-    topic: ${ssm:/${sls:stage}/alerts/topic-arn}
+    # Fallback keeps `sls remove` working when Terraform has
+    # already destroyed the parameter.
+    topic: ${ssm:/${sls:stage}/alerts/topic-arn, 'django-lambda-production-alerts-alarm'}
 definitions:
   url5xxError:
     description: "${self:provider.stage}-${self:service} app 5XXError - ERROR"
