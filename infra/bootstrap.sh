@@ -12,6 +12,8 @@ STATE_BUCKET=""
 GITHUB_OWNER=""
 GITHUB_REPO=""
 PROFILE=""
+ADMIN_USERNAME="site-owner"
+ADMIN_EMAIL="owner@example.com"
 SKIP_GITHUB_VARIABLES=0
 DRY_RUN=0
 ASSUME_YES=0
@@ -26,6 +28,10 @@ Options:
   --region <region>         AWS region (default: us-east-1)
   --profile <profile>       AWS CLI profile to use, for example an
                             SSO profile with temporary credentials
+  --admin-username <name>   Django Admin username created on first
+                            deploy (default: site-owner)
+  --admin-email <email>     Django Admin email (default:
+                            owner@example.com)
   --skip-github-variables   Do not create the GitHub environment or
                             set its variables with the GitHub CLI
   --dry-run                 Print the plan and render the policies,
@@ -43,6 +49,8 @@ while [ $# -gt 0 ]; do
     --github-owner) GITHUB_OWNER="$2"; shift 2 ;;
     --github-repo) GITHUB_REPO="$2"; shift 2 ;;
     --profile) PROFILE="$2"; shift 2 ;;
+    --admin-username) ADMIN_USERNAME="$2"; shift 2 ;;
+    --admin-email) ADMIN_EMAIL="$2"; shift 2 ;;
     --skip-github-variables) SKIP_GITHUB_VARIABLES=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
@@ -116,7 +124,8 @@ if [ "$DRY_RUN" -eq 1 ]; then
   log "role $ROLE_NAME with trust and permission policies"
   if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
     log "Would set GitHub environment '$STAGE' variables:"
-    log "  AWS_ROLE_ARN, AWS_REGION=$REGION, TF_STATE_BUCKET=$STATE_BUCKET"
+    log "  AWS_ROLE_ARN, AWS_REGION=$REGION, TF_STATE_BUCKET=$STATE_BUCKET,"
+    log "  DJANGO_SUPERUSER_USERNAME=$ADMIN_USERNAME, DJANGO_SUPERUSER_EMAIL=$ADMIN_EMAIL"
   fi
   exit 0
 fi
@@ -243,12 +252,18 @@ if [ "$SKIP_GITHUB_VARIABLES" -eq 0 ]; then
     --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$REGION"
   gh variable set TF_STATE_BUCKET --env "$STAGE" \
     --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$STATE_BUCKET"
+  gh variable set DJANGO_SUPERUSER_USERNAME --env "$STAGE" \
+    --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$ADMIN_USERNAME"
+  gh variable set DJANGO_SUPERUSER_EMAIL --env "$STAGE" \
+    --repo "$GITHUB_OWNER/$GITHUB_REPO" --body "$ADMIN_EMAIL"
   gh variable list --env "$STAGE" --repo "$GITHUB_OWNER/$GITHUB_REPO"
 else
   log "Skipped GitHub variables. Set these in the '$STAGE' environment:"
   log "  AWS_ROLE_ARN=$ROLE_ARN"
   log "  AWS_REGION=$REGION"
   log "  TF_STATE_BUCKET=$STATE_BUCKET"
+  log "  DJANGO_SUPERUSER_USERNAME=$ADMIN_USERNAME"
+  log "  DJANGO_SUPERUSER_EMAIL=$ADMIN_EMAIL"
 fi
 
 log "Bootstrap complete for stage '$STAGE'."

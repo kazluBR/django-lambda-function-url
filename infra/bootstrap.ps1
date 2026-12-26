@@ -32,6 +32,8 @@ param(
     [string]$GitHubRepo,
 
     [string]$Region = "us-east-1",
+    [string]$AdminUsername = "site-owner",
+    [string]$AdminEmail = "owner@example.com",
     [string]$Profile,
     [switch]$SkipGitHubVariables,
     [switch]$DryRun,
@@ -98,7 +100,8 @@ if ($DryRun) {
     Write-Log "role $RoleName with trust and permission policies"
     if (-not $SkipGitHubVariables) {
         Write-Log "Would set GitHub environment '$Stage' variables:"
-        Write-Log "  AWS_ROLE_ARN, AWS_REGION=$Region, TF_STATE_BUCKET=$StateBucket"
+        Write-Log "  AWS_ROLE_ARN, AWS_REGION=$Region, TF_STATE_BUCKET=$StateBucket,"
+        Write-Log "  DJANGO_SUPERUSER_USERNAME=$AdminUsername, DJANGO_SUPERUSER_EMAIL=$AdminEmail"
     }
     exit 0
 }
@@ -239,12 +242,20 @@ if (-not $SkipGitHubVariables) {
     & gh variable set TF_STATE_BUCKET --env $Stage `
         --repo "$GitHubOwner/$GitHubRepo" --body $StateBucket
     if ($LASTEXITCODE -ne 0) { throw "gh variable set TF_STATE_BUCKET failed" }
+    & gh variable set DJANGO_SUPERUSER_USERNAME --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $AdminUsername
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set DJANGO_SUPERUSER_USERNAME failed" }
+    & gh variable set DJANGO_SUPERUSER_EMAIL --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $AdminEmail
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set DJANGO_SUPERUSER_EMAIL failed" }
     & gh variable list --env $Stage --repo "$GitHubOwner/$GitHubRepo"
 } else {
     Write-Log "Skipped GitHub variables. Set these in the '$Stage' environment:"
     Write-Log "  AWS_ROLE_ARN=$RoleArn"
     Write-Log "  AWS_REGION=$Region"
     Write-Log "  TF_STATE_BUCKET=$StateBucket"
+    Write-Log "  DJANGO_SUPERUSER_USERNAME=$AdminUsername"
+    Write-Log "  DJANGO_SUPERUSER_EMAIL=$AdminEmail"
 }
 
 Write-Log "Bootstrap complete for stage '$Stage'."
