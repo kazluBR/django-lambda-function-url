@@ -15,8 +15,8 @@ environment:
   AWS_S3_BUCKET_NAME: ${ssm:/production/bucket/storage}
   AWS_S3_CUSTOM_DOMAIN: ${ssm:/production/cloudfront/url}
   RDS_POSTGRES_DB_HOST: ${ssm:/production/database/endpoint}
-  RDS_POSTGRES_DB_NAME: ${ssm:/production/database/name}
-  RDS_POSTGRES_DB_USER: ${ssm:/production/database/user}
+  RDS_POSTGRES_DB_NAME: app
+  RDS_POSTGRES_DB_USER: django_app
   RDS_POSTGRES_DB_PASSWORD: ${ssm:/production/database/password}
 # No EFS in production: it uses RDS, so the function gets no
 # FileSystemConfigs.

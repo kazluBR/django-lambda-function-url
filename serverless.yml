@@ -31,7 +31,8 @@ provider:
   # Execution role created by Terraform: S3 access scoped to this
   # environment's bucket, no IAM user and no long-lived access keys.
   iam:
-    role: ${ssm:/${sls:stage}/lambda/role-arn}
+    # Deterministic role name from Terraform; no SSM round-trip.
+    role: arn:aws:iam::${aws:accountId}:role/django-lambda-lambda-${sls:stage}
   ecr:
     images:
       django_lambda:

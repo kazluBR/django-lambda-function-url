@@ -32,12 +32,6 @@ resource "aws_ssm_parameter" "django_superuser_password" {
   value = random_string.django_superuser_password.result
 }
 
-resource "aws_ssm_parameter" "lambda_role_arn" {
-  name  = "/staging/lambda/role-arn"
-  type  = "String"
-  value = aws_iam_role.lambda.arn
-}
-
 # Network and EFS values the Serverless deploy reads from SSM, the same
 # way it already reads the Lambda role ARN and the secrets.
 resource "aws_ssm_parameter" "lambda_security_group_id" {
