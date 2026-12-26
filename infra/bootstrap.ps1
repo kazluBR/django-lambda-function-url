@@ -332,12 +332,12 @@ Invoke-Aws iam update-assume-role-policy --role-name $RoleName `
 
 Invoke-Aws iam tag-open-id-connect-provider `
     --open-id-connect-provider-arn $providerArn `
-    --tags Key=Project,Value=django-lambda-function-url `
-    Key=Environment,Value=$Stage Key=ManagedBy,Value=bootstrap |
+    --tags "Key=Project,Value=django-lambda-function-url" `
+    "Key=Environment,Value=$Stage" "Key=ManagedBy,Value=bootstrap" |
     Out-Null
 Invoke-Aws iam tag-role --role-name $RoleName `
-    --tags Key=Project,Value=django-lambda-function-url `
-    Key=Environment,Value=$Stage Key=ManagedBy,Value=bootstrap |
+    --tags "Key=Project,Value=django-lambda-function-url" `
+    "Key=Environment,Value=$Stage" "Key=ManagedBy,Value=bootstrap" |
     Out-Null
 
 Write-Log "Attaching permission policy to $RoleName"
