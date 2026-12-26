@@ -25,7 +25,9 @@ provider:
   stage: ${opt:stage, 'staging'}
   logRetentionInDays: ${env:LOG_RETENTION_DAYS, 7}
   stackTags:
-    service: ${self:service}
+    Project: django-lambda-function-url
+    Environment: ${self:provider.stage}
+    ManagedBy: serverless-framework
   # Execution role created by Terraform: S3 access scoped to this
   # environment's bucket, no IAM user and no long-lived access keys.
   iam:

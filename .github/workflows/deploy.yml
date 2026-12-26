@@ -66,6 +66,8 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_VAR_django_superuser_username: ${{ vars.DJANGO_SUPERUSER_USERNAME || 'site-owner' }}
+      TF_VAR_django_superuser_email: ${{ vars.DJANGO_SUPERUSER_EMAIL || 'owner@example.com' }}
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
       DJANGO_ALLOWED_HOST: ${{ vars.DJANGO_ALLOWED_HOST || 'placeholder.invalid' }}
       BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
@@ -153,6 +155,19 @@ jobs:
       # .env file is written and no long-lived AWS key exists anywhere.
       - name: Serverless deploy
         run: npx sls deploy --stage "$STAGE" --region "$AWS_REGION" --verbose
+
+      # The ECR repository is created by Serverless outside the
+      # CloudFormation stack, so stackTags never reach it. Tag it
+      # here with the same Project/Environment/ManagedBy set every
+      # other resource carries.
+      - name: Tag the ECR repository
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          aws ecr tag-resource \
+            --resource-arn "arn:aws:ecr:${{ vars.AWS_REGION }}:${ACCOUNT_ID}:repository/serverless-django-lambda-${{ inputs.stage }}" \
+            --tags Key=Project,Value=django-lambda-function-url \
+                  Key=Environment,Value=${{ inputs.stage }} \
+                  Key=ManagedBy,Value=serverless-framework
 
       # Migrations run after the deploy by invoking the function
       # directly; the entry point only accepts an allowlist of

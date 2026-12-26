@@ -10,8 +10,9 @@ provider "aws" {
 
   default_tags {
     tags = {
-      service = local.service_name
-      STAGE   = local.stage
+      Project     = "django-lambda-function-url"
+      Environment = local.stage
+      ManagedBy   = "terraform"
     }
   }
 }

@@ -32,10 +32,14 @@ param(
     [string]$GitHubRepo,
 
     [string]$Region = "us-east-1",
+    [string]$AdminUsername = "site-owner",
+    [string]$AdminEmail = "owner@example.com",
     [string]$Profile,
     [switch]$SkipGitHubVariables,
     [switch]$DryRun,
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$Teardown,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -72,6 +76,111 @@ function Invoke-Aws {
     return $output
 }
 
+# Teardown mode: remove everything this script created. Run the
+# Destroy workflow first; refuses while Terraform state still
+# tracks resources, unless -Force.
+if ($Teardown) {
+    if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+        throw "AWS CLI v2 is required"
+    }
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        throw "GitHub CLI (gh) is required (gh auth login)"
+    }
+    $AccountId = (& aws @AwsArgs sts get-caller-identity `
+        --query Account --output text).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "Could not read the AWS identity" }
+    Write-Log "Teardown: account $AccountId | stage $Stage | bucket $StateBucket"
+    Write-Log "Deletes the deploy role, the OIDC provider, the state"
+    Write-Log "bucket with all versions, and the '$Stage' GitHub environment."
+    if (-not $Force) {
+        try {
+            $state = & aws @AwsArgs s3 cp `
+                "s3://$StateBucket/$Stage/terraform.tfstate" - 2>$null |
+                Out-String
+        } catch {
+            # No state file yet is fine; only managed resources block.
+            $state = ""
+        }
+        if ($state -match '"mode": "managed"') {
+            throw "Terraform state for '$Stage' still tracks resources. Run the Destroy workflow first, or pass -Force."
+        }
+    }
+    if (-not $Yes) {
+        $answer = Read-Host "Type the stage name ($Stage) to continue"
+        if ($answer -ne $Stage) {
+            Write-Host "Aborted, nothing deleted."
+            exit 0
+        }
+    }
+    try {
+        & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    } catch {
+        # Missing role is the expected path on a re-run.
+    }
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log "Deleting role $RoleName"
+        & aws @AwsArgs iam delete-role-policy --role-name $RoleName `
+            --policy-name $RoleName 2>$null | Out-Null
+        & aws @AwsArgs iam delete-role --role-name $RoleName | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "iam delete-role failed" }
+    } else {
+        Write-Log "Role $RoleName already gone"
+    }
+    $providerArn = "arn:aws:iam::${AccountId}:oidc-provider/token.actions.githubusercontent.com"
+    try {
+        & aws @AwsArgs iam get-open-id-connect-provider `
+            --open-id-connect-provider-arn $providerArn 2>$null | Out-Null
+    } catch {
+        # Missing provider is the expected path on a re-run.
+    }
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log "Deleting GitHub OIDC provider"
+        & aws @AwsArgs iam delete-open-id-connect-provider `
+            --open-id-connect-provider-arn $providerArn 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Log "Could not delete the OIDC provider; it may be shared. Left in place."
+        }
+    } else {
+        Write-Log "OIDC provider already gone"
+    }
+    try {
+        & aws @AwsArgs s3api head-bucket --bucket $StateBucket 2>$null | Out-Null
+    } catch {
+        # Missing bucket is the expected path on a re-run.
+    }
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log "Emptying and deleting state bucket $StateBucket"
+        foreach ($field in @("Versions", "DeleteMarkers")) {
+            while ($true) {
+                $objects = & aws @AwsArgs s3api list-object-versions `
+                    --bucket $StateBucket --max-keys 500 `
+                    --query "$field[].{Key:Key,VersionId:VersionId}" `
+                    --output json | Out-String
+                if ($objects -notmatch '"Key"') { break }
+                $tmpFile = Join-Path ([IO.Path]::GetTempPath()) `
+                    "teardown-objects-$Stage.json"
+                Set-Content $tmpFile "{`"Objects`": $objects, `"Quiet`": true}"
+                & aws @AwsArgs s3api delete-objects --bucket $StateBucket `
+                    --delete "file://$tmpFile" | Out-Null
+                Remove-Item $tmpFile -ErrorAction SilentlyContinue
+                if ($LASTEXITCODE -ne 0) { throw "s3api delete-objects failed" }
+            }
+        }
+        & aws @AwsArgs s3api delete-bucket --bucket $StateBucket | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "s3api delete-bucket failed" }
+    } else {
+        Write-Log "State bucket already gone"
+    }
+    Write-Log "Deleting GitHub environment '$Stage'"
+    & gh api -X DELETE "repos/$GitHubOwner/$GitHubRepo/environments/$Stage"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "GitHub environment already gone or not deletable; check by hand."
+    }
+    Write-Log "Bootstrap teardown complete for stage '$Stage'."
+    exit 0
+}
+
+
 function Render-Policies([string]$AccountId) {
     foreach ($name in "trust-policy", "permission-policy") {
         $rendered = (Get-Content (Join-Path $OidcDir "$name.json") -Raw).
@@ -98,7 +207,8 @@ if ($DryRun) {
     Write-Log "role $RoleName with trust and permission policies"
     if (-not $SkipGitHubVariables) {
         Write-Log "Would set GitHub environment '$Stage' variables:"
-        Write-Log "  AWS_ROLE_ARN, AWS_REGION=$Region, TF_STATE_BUCKET=$StateBucket"
+        Write-Log "  AWS_ROLE_ARN, AWS_REGION=$Region, TF_STATE_BUCKET=$StateBucket,"
+        Write-Log "  DJANGO_SUPERUSER_USERNAME=$AdminUsername, DJANGO_SUPERUSER_EMAIL=$AdminEmail"
     }
     exit 0
 }
@@ -176,6 +286,9 @@ try {
     Invoke-Aws s3api get-bucket-versioning --bucket $StateBucket | Write-Host
     Invoke-Aws s3api get-bucket-encryption --bucket $StateBucket | Write-Host
     Invoke-Aws s3api get-public-access-block --bucket $StateBucket | Write-Host
+    Invoke-Aws s3api put-bucket-tagging --bucket $StateBucket `
+        --tagging "TagSet=[{Key=Project,Value=django-lambda-function-url},{Key=Environment,Value=$Stage},{Key=ManagedBy,Value=bootstrap}]" |
+        Out-Null
 } finally {
     Remove-Item $encryptionFile -ErrorAction SilentlyContinue
 }
@@ -196,7 +309,11 @@ if ($existingProviders -match [regex]::Escape($providerArn)) {
 }
 
 try {
-    & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    try {
+        & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    } catch {
+        # Missing role is the expected path on a re-run.
+    }
 } catch {
     # Same Windows PowerShell 5.1 stderr behavior as above; a missing
     # role is the expected path here, checked through LASTEXITCODE.
@@ -211,6 +328,16 @@ if ($LASTEXITCODE -eq 0) {
 }
 Invoke-Aws iam update-assume-role-policy --role-name $RoleName `
     --policy-document "file://$OidcDir/trust-policy.rendered.json" |
+    Out-Null
+
+Invoke-Aws iam tag-open-id-connect-provider `
+    --open-id-connect-provider-arn $providerArn `
+    --tags "Key=Project,Value=django-lambda-function-url" `
+    "Key=Environment,Value=$Stage" "Key=ManagedBy,Value=bootstrap" |
+    Out-Null
+Invoke-Aws iam tag-role --role-name $RoleName `
+    --tags "Key=Project,Value=django-lambda-function-url" `
+    "Key=Environment,Value=$Stage" "Key=ManagedBy,Value=bootstrap" |
     Out-Null
 
 Write-Log "Attaching permission policy to $RoleName"
@@ -239,12 +366,20 @@ if (-not $SkipGitHubVariables) {
     & gh variable set TF_STATE_BUCKET --env $Stage `
         --repo "$GitHubOwner/$GitHubRepo" --body $StateBucket
     if ($LASTEXITCODE -ne 0) { throw "gh variable set TF_STATE_BUCKET failed" }
+    & gh variable set DJANGO_SUPERUSER_USERNAME --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $AdminUsername
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set DJANGO_SUPERUSER_USERNAME failed" }
+    & gh variable set DJANGO_SUPERUSER_EMAIL --env $Stage `
+        --repo "$GitHubOwner/$GitHubRepo" --body $AdminEmail
+    if ($LASTEXITCODE -ne 0) { throw "gh variable set DJANGO_SUPERUSER_EMAIL failed" }
     & gh variable list --env $Stage --repo "$GitHubOwner/$GitHubRepo"
 } else {
     Write-Log "Skipped GitHub variables. Set these in the '$Stage' environment:"
     Write-Log "  AWS_ROLE_ARN=$RoleArn"
     Write-Log "  AWS_REGION=$Region"
     Write-Log "  TF_STATE_BUCKET=$StateBucket"
+    Write-Log "  DJANGO_SUPERUSER_USERNAME=$AdminUsername"
+    Write-Log "  DJANGO_SUPERUSER_EMAIL=$AdminEmail"
 }
 
 Write-Log "Bootstrap complete for stage '$Stage'."
