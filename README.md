@@ -797,9 +797,14 @@ can sign requests.
 - **Logs:** `aws logs tail /aws/lambda/django-lambda-staging-app
   --follow` (production: `django-lambda-production-app`). Log
   retention defaults to 7 days (`LOG_RETENTION_DAYS` at deploy time).
-  Production also gets CloudWatch alarms for Function URL 4xx/5xx
-  errors through the alerts plugin; wire the SNS topics to an email or
-  chat you actually read, or the alarms help nobody.
+  Production also gets CloudWatch alarms: Function URL 5xx, Lambda
+  errors, throttles and duration near the 30s timeout through the
+  alerts plugin, plus RDS free storage, sustained CPU and connection
+  count from Terraform. Notifications go to the superuser email;
+  confirm the SNS subscription messages after the first production
+  deploy, or the alarms notify nobody. There is deliberately no 4xx
+  alarm (bot and scanner 404s teach you to ignore alarms) and no
+  recovery topic.
 - **Updates:** Dependabot opens weekly pull requests against
   `staging`, grouping patch/minor updates per ecosystem (pip, npm,
   Terraform, Docker, GitHub Actions) and keeping majors separate. It
