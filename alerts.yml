@@ -2,10 +2,10 @@ stages:
   - production
 topics:
   alarm:
-    topic: ${self:service}-${self:provider.stage}-alerts-alarm
-    notifications:
-      - protocol: email
-        endpoint: ${ssm:/${sls:stage}/django/superuser-email}
+    # Created by Terraform (infra/production/alarms.tf) so the
+    # Lambda and RDS alarms share one topic and one confirmed
+    # subscription. The plugin only references it by ARN.
+    topic: ${ssm:/${sls:stage}/alerts/topic-arn}
 definitions:
   url5xxError:
     description: "${self:provider.stage}-${self:service} app 5XXError - ERROR"
