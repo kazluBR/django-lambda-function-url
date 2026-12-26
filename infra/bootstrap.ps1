@@ -133,19 +133,21 @@ if ($Teardown) {
     & aws @AwsArgs s3api head-bucket --bucket $StateBucket 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Log "Emptying and deleting state bucket $StateBucket"
-        while ($true) {
-            $objects = & aws @AwsArgs s3api list-object-versions `
-                --bucket $StateBucket --max-keys 500 `
-                --query '{Objects: [Versions[], DeleteMarkers[]][].[].{Key:Key,VersionId:VersionId}}' `
-                --output json | Out-String
-            if ($objects -notmatch '"Key"') { break }
-            $tmpFile = Join-Path ([IO.Path]::GetTempPath()) `
-                "teardown-objects-$Stage.json"
-            Set-Content $tmpFile $objects
-            & aws @AwsArgs s3api delete-objects --bucket $StateBucket `
-                --delete "file://$tmpFile" | Out-Null
-            Remove-Item $tmpFile -ErrorAction SilentlyContinue
-            if ($LASTEXITCODE -ne 0) { throw "s3api delete-objects failed" }
+        foreach ($field in @("Versions", "DeleteMarkers")) {
+            while ($true) {
+                $objects = & aws @AwsArgs s3api list-object-versions `
+                    --bucket $StateBucket --max-keys 500 `
+                    --query "$field[].{Key:Key,VersionId:VersionId}" `
+                    --output json | Out-String
+                if ($objects -notmatch '"Key"') { break }
+                $tmpFile = Join-Path ([IO.Path]::GetTempPath()) `
+                    "teardown-objects-$Stage.json"
+                Set-Content $tmpFile "{`"Objects`": $objects, `"Quiet`": true}"
+                & aws @AwsArgs s3api delete-objects --bucket $StateBucket `
+                    --delete "file://$tmpFile" | Out-Null
+                Remove-Item $tmpFile -ErrorAction SilentlyContinue
+                if ($LASTEXITCODE -ne 0) { throw "s3api delete-objects failed" }
+            }
         }
         & aws @AwsArgs s3api delete-bucket --bucket $StateBucket | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "s3api delete-bucket failed" }

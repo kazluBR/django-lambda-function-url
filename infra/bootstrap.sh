@@ -142,20 +142,22 @@ if [ "$TEARDOWN" -eq 1 ]; then
   if aws "${AWS_ARGS[@]}" s3api head-bucket \
       --bucket "$STATE_BUCKET" >/dev/null 2>&1; then
     log "Emptying and deleting state bucket $STATE_BUCKET"
-    while :; do
-      OBJECTS="$(aws "${AWS_ARGS[@]}" s3api list-object-versions \
-        --bucket "$STATE_BUCKET" --max-keys 500 \
-        --query '{Objects: [Versions[], DeleteMarkers[]][].[].{Key:Key,VersionId:VersionId}}' \
-        --output json)"
-      case "$OBJECTS" in
-        *'"Key"'*) ;;
-        *) break ;;
-      esac
-      TMP_FILE="$(mktemp)"
-      printf '%s' "$OBJECTS" > "$TMP_FILE"
-      aws "${AWS_ARGS[@]}" s3api delete-objects \
-        --bucket "$STATE_BUCKET" --delete "file://$TMP_FILE" >/dev/null
-      rm -f "$TMP_FILE"
+    for FIELD in Versions DeleteMarkers; do
+      while :; do
+        OBJECTS="$(aws "${AWS_ARGS[@]}" s3api list-object-versions \
+          --bucket "$STATE_BUCKET" --max-keys 500 \
+          --query "$FIELD[].{Key:Key,VersionId:VersionId}" \
+          --output json)"
+        case "$OBJECTS" in
+          *'"Key"'*) ;;
+          *) break ;;
+        esac
+        TMP_FILE="$(mktemp)"
+        printf '{"Objects": %s, "Quiet": true}' "$OBJECTS" > "$TMP_FILE"
+        aws "${AWS_ARGS[@]}" s3api delete-objects \
+          --bucket "$STATE_BUCKET" --delete "file://$TMP_FILE" >/dev/null
+        rm -f "$TMP_FILE"
+      done
     done
     aws "${AWS_ARGS[@]}" s3api delete-bucket --bucket "$STATE_BUCKET"
   else
