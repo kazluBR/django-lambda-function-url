@@ -37,7 +37,9 @@ param(
     [string]$Profile,
     [switch]$SkipGitHubVariables,
     [switch]$DryRun,
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$Teardown,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -73,6 +75,92 @@ function Invoke-Aws {
     }
     return $output
 }
+
+# Teardown mode: remove everything this script created. Run the
+# Destroy workflow first; refuses while Terraform state still
+# tracks resources, unless -Force.
+if ($Teardown) {
+    if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+        throw "AWS CLI v2 is required"
+    }
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        throw "GitHub CLI (gh) is required (gh auth login)"
+    }
+    $AccountId = (& aws @AwsArgs sts get-caller-identity `
+        --query Account --output text).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "Could not read the AWS identity" }
+    Write-Log "Teardown: account $AccountId | stage $Stage | bucket $StateBucket"
+    Write-Log "Deletes the deploy role, the OIDC provider, the state"
+    Write-Log "bucket with all versions, and the '$Stage' GitHub environment."
+    if (-not $Force) {
+        $state = & aws @AwsArgs s3 cp `
+            "s3://$StateBucket/$Stage/terraform.tfstate" - 2>$null |
+            Out-String
+        if ($state -match '"mode": "managed"') {
+            throw "Terraform state for '$Stage' still tracks resources. Run the Destroy workflow first, or pass -Force."
+        }
+    }
+    if (-not $Yes) {
+        $answer = Read-Host "Type the stage name ($Stage) to continue"
+        if ($answer -ne $Stage) {
+            Write-Host "Aborted, nothing deleted."
+            exit 0
+        }
+    }
+    & aws @AwsArgs iam get-role --role-name $RoleName 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log "Deleting role $RoleName"
+        & aws @AwsArgs iam delete-role-policy --role-name $RoleName `
+            --policy-name $RoleName 2>$null | Out-Null
+        & aws @AwsArgs iam delete-role --role-name $RoleName | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "iam delete-role failed" }
+    } else {
+        Write-Log "Role $RoleName already gone"
+    }
+    $providerArn = "arn:aws:iam::${AccountId}:oidc-provider/token.actions.githubusercontent.com"
+    & aws @AwsArgs iam get-open-id-connect-provider `
+        --open-id-connect-provider-arn $providerArn 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log "Deleting GitHub OIDC provider"
+        & aws @AwsArgs iam delete-open-id-connect-provider `
+            --open-id-connect-provider-arn $providerArn 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Log "Could not delete the OIDC provider; it may be shared. Left in place."
+        }
+    } else {
+        Write-Log "OIDC provider already gone"
+    }
+    & aws @AwsArgs s3api head-bucket --bucket $StateBucket 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Log "Emptying and deleting state bucket $StateBucket"
+        while ($true) {
+            $objects = & aws @AwsArgs s3api list-object-versions `
+                --bucket $StateBucket --max-keys 500 `
+                --query '{Objects: [Versions[], DeleteMarkers[]][].[].{Key:Key,VersionId:VersionId}}' `
+                --output json | Out-String
+            if ($objects -notmatch '"Key"') { break }
+            $tmpFile = Join-Path ([IO.Path]::GetTempPath()) `
+                "teardown-objects-$Stage.json"
+            Set-Content $tmpFile $objects
+            & aws @AwsArgs s3api delete-objects --bucket $StateBucket `
+                --delete "file://$tmpFile" | Out-Null
+            Remove-Item $tmpFile -ErrorAction SilentlyContinue
+            if ($LASTEXITCODE -ne 0) { throw "s3api delete-objects failed" }
+        }
+        & aws @AwsArgs s3api delete-bucket --bucket $StateBucket | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "s3api delete-bucket failed" }
+    } else {
+        Write-Log "State bucket already gone"
+    }
+    Write-Log "Deleting GitHub environment '$Stage'"
+    & gh api -X DELETE "repos/$GitHubOwner/$GitHubRepo/environments/$Stage"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "GitHub environment already gone or not deletable; check by hand."
+    }
+    Write-Log "Bootstrap teardown complete for stage '$Stage'."
+    exit 0
+}
+
 
 function Render-Policies([string]$AccountId) {
     foreach ($name in "trust-policy", "permission-policy") {

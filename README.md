@@ -700,8 +700,14 @@ second pair of eyes before production is deleted.
 
 The state bucket, the OIDC deploy role and the GitHub environment
 variables survive on purpose: they are the one-time bootstrap, and
-keeping them makes the next deploy a single dispatch. Remove them
-manually only when you will not deploy again (step 6 below).
+keeping them makes the next deploy a single dispatch. When you will
+not deploy again, remove them too by re-running the bootstrap with
+`-Teardown` / `--teardown` and the same parameters, after the
+Destroy workflow. It refuses while Terraform state still tracks
+resources, asks you to type the stage name, and deletes the deploy
+role, the OIDC provider, the state bucket with all versions, and
+the GitHub environment. The OIDC provider is account-wide; if
+another project shares it, the script leaves it and says so.
 
 ### Manually
 
