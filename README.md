@@ -814,7 +814,9 @@ can sign requests.
 - **Tags:** every resource carries `Project=django-lambda-function-url`,
   `Environment=staging|production` and `ManagedBy` naming its creator
   (`terraform`, `serverless-framework` or `bootstrap` for the state
-  bucket, OIDC provider and deploy role that survive teardown). To
+  bucket, OIDC provider and deploy role that survive teardown). The
+  ECR repository is tagged by the Deploy workflow after `sls deploy`,
+  since it is created outside the CloudFormation stack. To
   split costs by tag in Cost Explorer, activate the keys first under
   Billing, Cost allocation tags.
 - **Updates:** Dependabot opens weekly pull requests against
