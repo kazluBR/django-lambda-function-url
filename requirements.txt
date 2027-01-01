@@ -1,8 +1,8 @@
-boto3==1.45.5
+boto3==1.45.9
 Django==5.2.20
 django-environ==0.14.0
 django-storages==1.14.6
 Pillow==13.0.0
-psycopg[binary]==3.3.10
+psycopg[binary]==3.3.11
 serverless-wsgi==3.1.0
 whitenoise==6.12.0
